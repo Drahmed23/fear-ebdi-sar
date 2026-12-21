@@ -20,13 +20,14 @@ pip install -r requirements.txt
 python run_step3_verify.py
 ```
 
-2. **Run full Monte Carlo experiments (Exp. 1A/1B/1C & Exp. 2):**
+2. **Run full Monte Carlo experiments (2,090 episodes across Exp. 1A–1D & Exp. 2):**
 ```bash
 python -m experiments.exp1_ablation
+python -m experiments.exp1_coping_factorial
 python -m experiments.exp2_contagion
 ```
 
-3. **Generate statistical tables (Wilcoxon, Holm–Bonferroni, Cliff's δ) and publication figures:**
+3. **Generate statistical tables (Wilcoxon, Holm–Bonferroni, matched-pairs rank-biserial r) and publication figures:**
 ```bash
 python -m experiments.stats_plots
 ```

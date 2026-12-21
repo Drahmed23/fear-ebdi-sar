@@ -1,6 +1,6 @@
 from __future__ import annotations
 from dataclasses import dataclass
-from typing import List, Set
+from typing import List, Optional, Set
 import math
 import numpy as np
 
@@ -32,7 +32,7 @@ def appraise_threats_and_coping(
     params: FearParams,
     v_max: float = 2.0,
 ) -> AppraisalResult:
-    """OCC Prospect Appraisal (Sec. 3.1) + Lazarus Coping Potential (Sec. 3.2)."""
+    """OCC Prospect Appraisal (Sec. 3.3) + Lazarus Coping Potential."""
     pos = obs["pos"]
     hp = max(1e-6, float(obs["hp"]))
     charges = int(obs["charges"])
@@ -91,24 +91,31 @@ def appraise_threats_and_coping(
     return AppraisalResult(a_self, a_trap, a_vic, c_self, c_trap, c_vic, e_net, s_esc)
 
 
-def update_fear_ode(
+def update_fear_ode_diagnostics(
     fear_prev: float,
     stimulus_e: float,
     pos: Coord,
     incoming_packets: List[BeliefPacket],
     params: FearParams,
-) -> float:
+    scout_ids: Optional[Set[int]] = None,
+) -> tuple[float, float, float, float, List[int]]:
     """
-    Self-saturating leaky integrator with upward-rectified contagion (Sec. 4.1).
-    Weights are scaled by 1 / max(1, sum w_ij), strictly satisfying sum w_ij <= 1
-    (preserving Theorems 1–3) without diluting a single alarmed teammate.
+    Returns (f_next, f_no_contagion, total_contagion, scout_contagion, alarmed_scout_ids).
+    Strictly preserves sum(w_ij) <= 1 (Theorems 1–3) while enabling counterfactual
+    causal early-warning telemetry.
     """
     contagion = 0.0
+    scout_contagion = 0.0
+    src_scouts: List[int] = []
+
     if params.kappa > 0.0 and incoming_packets:
         higher = [
             (
                 pkt,
-                math.exp(-math.hypot(pkt.pos[0] - pos[0], pkt.pos[1] - pos[1]) / params.d0_comm),
+                math.exp(
+                    -math.hypot(pkt.pos[0] - pos[0], pkt.pos[1] - pos[1])
+                    / params.d0_comm
+                ),
             )
             for pkt in incoming_packets
             if pkt.fear > fear_prev
@@ -117,13 +124,36 @@ def update_fear_ode(
             w_sum = sum(w for _, w in higher)
             scale = 1.0 / max(1.0, w_sum)
             for pkt, w in higher:
-                contagion += (w * scale) * (pkt.fear - fear_prev)
+                delta = (w * scale) * (pkt.fear - fear_prev)
+                contagion += delta
+                if scout_ids is not None and pkt.sender_id in scout_ids:
+                    scout_contagion += delta
+                    if delta > 0.01:
+                        src_scouts.append(pkt.sender_id)
 
-    u_i = params.alpha * stimulus_e + params.kappa * contagion
-    f_next = fear_prev + params.dt * (
-        -params.lam * fear_prev + (1.0 - fear_prev) * u_i
+    u_local = params.alpha * stimulus_e
+    f_no_cont = float(
+        fear_prev + params.dt * (-params.lam * fear_prev + (1.0 - fear_prev) * u_local)
     )
-    return float(f_next)
+    u_total = u_local + params.kappa * contagion
+    f_next = float(
+        fear_prev + params.dt * (-params.lam * fear_prev + (1.0 - fear_prev) * u_total)
+    )
+    return f_next, f_no_cont, contagion, scout_contagion, src_scouts
+
+
+def update_fear_ode(
+    fear_prev: float,
+    stimulus_e: float,
+    pos: Coord,
+    incoming_packets: List[BeliefPacket],
+    params: FearParams,
+) -> float:
+    """Self-saturating leaky integrator with upward-rectified contagion (Sec. 3.4)."""
+    f_next, _, _, _, _ = update_fear_ode_diagnostics(
+        fear_prev, stimulus_e, pos, incoming_packets, params
+    )
+    return f_next
 
 
 def update_hysteresis_mode(
@@ -131,7 +161,7 @@ def update_hysteresis_mode(
     fear: float,
     params: FearParams,
 ) -> str:
-    """Purely fear-driven Schmitt-trigger hysteresis controller (Sec. 6.1 & Theorem 4)."""
+    """Purely fear-driven Schmitt-trigger hysteresis controller (Sec. 3.5 & Theorem 4)."""
     if fear >= params.theta_abort:
         return "SELF_PRESERVE"
     if prev_mode == "SELF_PRESERVE" and fear > params.theta_recover:

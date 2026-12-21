@@ -1,12 +1,12 @@
 from __future__ import annotations
 from dataclasses import replace
-from typing import List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 import numpy as np
 
 from src.agent.appraisal import (
     AppraisalResult,
     appraise_threats_and_coping,
-    update_fear_ode,
+    update_fear_ode_diagnostics,
     update_hysteresis_mode,
 )
 from src.agent.beliefs import BeliefBase, BeliefPacket
@@ -24,8 +24,18 @@ class FearEBDIAgent:
         cfg: EnvConfig,
         params: FearParams,
         variant: str = "full_fear",
+        scout_ids: Optional[Set[int]] = None,
+        enable_suppression: Optional[bool] = None,
+        enable_handoffs: Optional[bool] = None,
     ) -> None:
-        if variant not in ("rational", "rule_threshold", "fear_no_coping", "full_fear"):
+        valid_variants = (
+            "rational",
+            "rule_threshold",
+            "adaptive_rule",
+            "fear_no_coping",
+            "full_fear",
+        )
+        if variant not in valid_variants:
             raise ValueError(f"Unknown variant: {variant}")
         params.validate_cfl()
 
@@ -36,6 +46,22 @@ class FearEBDIAgent:
         self.cfg = cfg
         self.params = params
         self.variant = variant
+        self.scout_ids: Set[int] = scout_ids if scout_ids is not None else {0, 1, 2}
+
+        # Explicit component toggles (None preserves exact default variant behavior)
+        self.enable_suppression: bool = (
+            enable_suppression
+            if enable_suppression is not None
+            else (variant in ("full_fear", "adaptive_rule"))
+        )
+        self.enable_handoff_priority: bool = (
+            enable_handoffs
+            if enable_handoffs is not None
+            else (variant in ("full_fear", "adaptive_rule"))
+        )
+        self.defer_all_low_surv: bool = (
+            False if enable_handoffs is not None else (variant == "fear_no_coping")
+        )
 
         self.beliefs = BeliefBase(grid, cfg)
         self.fear: float = 0.0
@@ -52,9 +78,17 @@ class FearEBDIAgent:
         self.reconsider_count: int = 0
         self.suppress_count: int = 0
         self.handoff_count: int = 0
+        self.abort_switches: int = 0
+        self.last_telemetry: Dict[str, object] = {}
 
     def risk_aversion_beta(self) -> float:
         if self.variant == "rational":
+            return self.params.beta_0
+        if self.variant == "adaptive_rule":
+            if self.mode == "SELF_PRESERVE":
+                return self.params.beta_max
+            if self.mode == "VIGILANT":
+                return self.params.beta_0 + 0.5 * self.params.beta_max
             return self.params.beta_0
         f = self.fear
         p = self.params.hill_p
@@ -92,12 +126,43 @@ class FearEBDIAgent:
                     return True
         return False
 
+    def _factual_path_survival(self, path: List[Coord]) -> float:
+        surv = 1.0
+        for cell in path[1 : 1 + self.params.horizon_k]:
+            surv *= 1.0 - float(self.beliefs.prob_hazard[cell])
+        return surv
+
+    def count_short_abort_bursts(self, min_dwell: int = 6) -> int:
+        """Counts completed exits from SELF_PRESERVE back to CALM/VIGILANT lasting < min_dwell ticks."""
+        bursts = 0
+        run = 0
+        for md in self.mode_history:
+            if md == "SELF_PRESERVE":
+                run += 1
+            elif md in ("CALM", "VIGILANT"):
+                if 0 < run < min_dwell:
+                    bursts += 1
+                run = 0
+            else:
+                run = 0
+        return bursts
+
     def step(
         self,
         obs: dict,
         incoming_packets: Optional[List[BeliefPacket]] = None,
     ) -> Tuple[Tuple[str, object], BeliefPacket]:
         pos = obs["pos"]
+        self.last_telemetry = {
+            "contagion": 0.0,
+            "scout_contagion": 0.0,
+            "src_scouts": [],
+            "counterfactual_mode": self.mode,
+            "old_path_surv": 1.0,
+            "new_path_surv": 1.0,
+            "rerouted": False,
+        }
+
         if not obs["alive"]:
             self.fear_history.append(self.fear)
             self.mode_history.append("DEAD")
@@ -107,6 +172,7 @@ class FearEBDIAgent:
 
         if self.active_path and pos in self.active_path:
             self.active_path = self.active_path[self.active_path.index(pos) :]
+        old_path = list(self.active_path)
 
         self.beliefs.predict_propagate()
         fresh_reports = self.beliefs.update_from_observation(obs)
@@ -117,9 +183,15 @@ class FearEBDIAgent:
         self.prev_mode = self.mode
         p_tilde_prev = self.beliefs.threat_biased_probs(self.fear, self.params.zeta)
 
+        contagion = 0.0
+        scout_contagion = 0.0
+        src_scouts: List[int] = []
+        cf_mode = self.mode
+
         if self.variant == "rational":
             self.fear = 0.0
             self.mode = "CALM"
+            cf_mode = "CALM"
             self.last_appraisal = None
         elif self.variant == "rule_threshold":
             max_fov_p = max(
@@ -127,7 +199,37 @@ class FearEBDIAgent:
             )
             self.fear = 1.0 if max_fov_p >= self.params.theta_rule else 0.0
             self.mode = "SELF_PRESERVE" if self.fear >= 0.5 else "CALM"
+            cf_mode = self.mode
             self.last_appraisal = None
+        elif self.variant == "adaptive_rule":
+            appr = appraise_threats_and_coping(
+                obs,
+                self.caps,
+                self.beliefs,
+                self.beliefs.prob_hazard,
+                self.active_path,
+                self.base_cells,
+                self.cfg,
+                self.params,
+            )
+            self.last_appraisal = appr
+            hp_frac = float(obs["hp"]) / self.caps.h_max
+            self.fear = appr.stimulus_e
+            if (
+                hp_frac < 0.35
+                or appr.s_escape < 0.45
+                or appr.stimulus_e >= self.params.theta_abort
+            ):
+                self.mode = "SELF_PRESERVE"
+            elif (
+                appr.s_escape < 0.75
+                or hp_frac < 0.70
+                or appr.stimulus_e >= self.params.theta_alert
+            ):
+                self.mode = "VIGILANT"
+            else:
+                self.mode = "CALM"
+            cf_mode = self.mode
         else:
             eff_params = (
                 self.params
@@ -145,15 +247,34 @@ class FearEBDIAgent:
                 eff_params,
             )
             self.last_appraisal = appr
-            self.fear = update_fear_ode(
-                self.fear, appr.stimulus_e, pos, incoming_packets or [], eff_params
+            (
+                self.fear,
+                f_no_cont,
+                contagion,
+                scout_contagion,
+                src_scouts,
+            ) = update_fear_ode_diagnostics(
+                self.fear,
+                appr.stimulus_e,
+                pos,
+                incoming_packets or [],
+                eff_params,
+                scout_ids=self.scout_ids,
             )
             self.mode = update_hysteresis_mode(self.mode, self.fear, eff_params)
+            cf_mode = update_hysteresis_mode(self.prev_mode, f_no_cont, eff_params)
+
+        if (self.mode == "SELF_PRESERVE") != (self.prev_mode == "SELF_PRESERVE"):
+            self.abort_switches += 1
 
         self.fear_history.append(self.fear)
         self.mode_history.append(self.mode)
 
-        p_tilde = self.beliefs.threat_biased_probs(self.fear, self.params.zeta)
+        p_tilde = (
+            self.beliefs.prob_hazard
+            if self.variant == "adaptive_rule"
+            else self.beliefs.threat_biased_probs(self.fear, self.params.zeta)
+        )
         beta = self.risk_aversion_beta()
 
         reconsider = (
@@ -169,12 +290,26 @@ class FearEBDIAgent:
             )
         )
 
+        old_surv = self._factual_path_survival(old_path)
         handoffs: Set[int] = set()
         if reconsider:
             self.reconsider_count += 1
             action, handoffs = self._deliberate_and_act(obs, p_tilde, beta)
         else:
             action = self._move_from_path(self.active_path)
+
+        new_surv = self._factual_path_survival(self.active_path)
+        rerouted = reconsider and (len(old_path) > 1) and (self.active_path[1:5] != old_path[1:5])
+
+        self.last_telemetry = {
+            "contagion": contagion,
+            "scout_contagion": scout_contagion,
+            "src_scouts": src_scouts,
+            "counterfactual_mode": cf_mode,
+            "old_path_surv": old_surv,
+            "new_path_surv": new_surv,
+            "rerouted": rerouted,
+        }
 
         out_pkt = BeliefPacket(
             sender_id=self.aid,
@@ -207,8 +342,14 @@ class FearEBDIAgent:
                 self.active_path = []
                 return ("WAIT", None), handoffs
             res = risk_weighted_astar_fast(
-                gf, h, w, pos, self.base_cells, p_tilde,
-                max(beta, self.params.beta_max), self.caps.armor,
+                gf,
+                h,
+                w,
+                pos,
+                self.base_cells,
+                p_tilde,
+                max(beta, self.params.beta_max),
+                self.caps.armor,
             )
             if res is not None:
                 return self._move_from_path(res[0]), handoffs
@@ -233,7 +374,7 @@ class FearEBDIAgent:
                 return ("PICKUP", None), handoffs
 
         if (
-            self.variant == "full_fear"
+            self.enable_suppression
             and self.mode == "VIGILANT"
             and self.last_appraisal is not None
             and self.last_appraisal.c_self >= self.params.theta_cope
@@ -271,17 +412,17 @@ class FearEBDIAgent:
             if res is not None:
                 path, surv = res
                 if (
-                    self.variant in ("full_fear", "fear_no_coping")
+                    self.variant in ("full_fear", "fear_no_coping", "adaptive_rule")
                     and self.mode == "VIGILANT"
                     and surv < self.params.s_min
                 ):
-                    if obs["charges"] == 0 or self.variant == "fear_no_coping":
+                    if obs["charges"] == 0 or self.defer_all_low_surv:
                         handoffs.add(vid)
                         self.handoff_count += 1
                         continue
                 score = surv / max(1.0, vtimer + len(path))
                 if (
-                    self.variant == "full_fear"
+                    self.enable_handoff_priority
                     and obs["charges"] > 0
                     and vid in self.beliefs.handoff_requests
                 ):

@@ -6,9 +6,26 @@ import matplotlib.pyplot as plt
 from scipy import stats
 
 
-def cliffs_delta(x: np.ndarray, y: np.ndarray) -> float:
-    diff = x[:, None] - y[None, :]
-    return float((np.sum(diff > 0) - np.sum(diff < 0)) / (len(x) * len(y)))
+def matched_pairs_rank_biserial(x: np.ndarray, y: np.ndarray) -> float:
+    """Matched-pairs rank-biserial correlation r_rb = (W+ - W-) / (W+ + W-) in [-1, 1]."""
+    d = np.asarray(x, dtype=float) - np.asarray(y, dtype=float)
+    nz = d[d != 0.0]
+    if len(nz) == 0:
+        return 0.0
+    ranks = stats.rankdata(np.abs(nz))
+    w_pos = float(np.sum(ranks[nz > 0]))
+    w_neg = float(np.sum(ranks[nz < 0]))
+    return (w_pos - w_neg) / (w_pos + w_neg)
+
+
+def paired_wilcoxon_stats(x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    """Returns (two-sided Wilcoxon p-value, matched-pairs rank-biserial r_rb)."""
+    x_arr = np.asarray(x, dtype=float)
+    y_arr = np.asarray(y, dtype=float)
+    if np.allclose(x_arr, y_arr):
+        return 1.0, 0.0
+    _, p = stats.wilcoxon(x_arr, y_arr, zero_method="wilcox", alternative="two-sided")
+    return float(p), matched_pairs_rank_biserial(x_arr, y_arr)
 
 
 def bootstrap_ci(arr: np.ndarray, n_boot: int = 2000, seed: int = 0) -> tuple[float, float]:
@@ -29,75 +46,134 @@ def holm_bonferroni(p_vals: list[float]) -> list[float]:
     return adj.tolist()
 
 
+def sig_stars(p: float) -> str:
+    return "***" if p < 0.001 else ("**" if p < 0.01 else ("*" if p < 0.05 else "ns"))
+
+
 def print_stats_and_latex(df: pd.DataFrame, title: str) -> None:
     print(f"\n================ {title} ================")
-    order = ["rational", "rule_threshold", "fear_no_coping", "full_fear"]
+    order = ["rational", "rule_threshold", "adaptive_rule", "fear_no_coping", "full_fear"]
     labels = {
         "rational": "Rational-BDI",
         "rule_threshold": "Rule-Threshold",
+        "adaptive_rule": "Adaptive-Rule",
         "fear_no_coping": "Fear-EBDI (No Coping)",
         "full_fear": "Full Fear-EBDI",
     }
 
-    print("\n--- Summary (Mean) ---")
+    print("\n--- Summary (Mean +/- SD) ---")
     for v in order:
         sub = df[df["variant"] == v]
-        r_m = sub["rescue_rate"].mean()
-        s_m = sub["survival_rate"].mean()
-        hp_m = sub["mean_hp_frac"].mean()
-        f1_m = sub["composite_f1"].mean()
-        ab_m = sub["abort_ticks"].mean()
         print(
-            f"{labels[v]:22s} | Rescue: {r_m:5.1%} | Surv: {s_m:5.1%} | "
-            f"HP: {hp_m:5.1%} | F1: {f1_m:.3f} | AbortTicks: {ab_m:6.1f}"
+            f"{labels[v]:22s} | R: {sub['rescue_rate'].mean():5.1%} | "
+            f"S: {sub['survival_rate'].mean():5.1%} | HP: {sub['mean_hp_frac'].mean():5.1%} | "
+            f"F1: {sub['composite_f1'].mean():.3f} | AbT: {sub['abort_ticks'].mean():5.1f} | "
+            f"AbSw: {sub['abort_switches'].mean():5.1f} | Short<6: {sub['short_abort_bursts'].mean():5.1f}"
         )
 
-    print("\n--- Pairwise Significance vs Full Fear-EBDI (Paired Wilcoxon + Cliff's delta) ---")
-    full_df = df[df["variant"] == "full_fear"].sort_values("seed")
-    for metric in ("rescue_rate", "survival_rate", "mean_hp_frac", "composite_f1", "abort_ticks"):
-        p_raw, deltas, comps = [], [], []
-        x = full_df[metric].to_numpy()
-        for base in ("rational", "rule_threshold", "fear_no_coping"):
-            y = df[df["variant"] == base].sort_values("seed")[metric].to_numpy()
-            if np.allclose(x, y):
-                p = 1.0
-            else:
-                _, p = stats.wilcoxon(x, y, zero_method="wilcox", alternative="two-sided")
-            p_raw.append(float(p))
-            deltas.append(cliffs_delta(x, y))
-            comps.append(base)
-        p_adj = holm_bonferroni(p_raw)
-        print(f"Metric: {metric}")
-        for b, pa, d in zip(comps, p_adj, deltas):
-            sig = "***" if pa < 0.001 else ("**" if pa < 0.01 else ("*" if pa < 0.05 else "ns"))
-            print(f"  vs {b:15s}: p_holm = {pa:.4e} ({sig:3s}), Cliff's delta = {d:+.3f}")
+    full_df = df[df["variant"] == "full_fear"].sort_values("seed").reset_index(drop=True)
+    baselines = ("rational", "rule_threshold", "adaptive_rule", "fear_no_coping")
 
-    print("\n--- LaTeX Table Rows ---")
-    for v in order:
-        sub = df[df["variant"] == v]
-        cols = []
-        for col, fmt in [
-            ("rescue_rate", "pct"),
-            ("survival_rate", "pct"),
-            ("mean_hp_frac", "pct"),
-            ("composite_f1", "f3"),
-            ("abort_ticks", "f1"),
-        ]:
-            arr = sub[col].to_numpy()
-            mean = arr.mean()
-            sd = arr.std(ddof=1)
-            if fmt == "pct":
-                cols.append(f"${mean*100:.1f} \\pm {sd*100:.1f}\\%$")
-            elif fmt == "f3":
-                cols.append(f"${mean:.3f} \\pm {sd:.3f}$")
-            else:
-                cols.append(f"${mean:.1f} \\pm {sd:.1f}$")
-        print(f"{labels[v]} & " + " & ".join(cols) + r" \\")
+    families = [
+        ("PRIMARY CONFIRMATORY FAMILY", ("rescue_rate", "survival_rate", "composite_f1", "abort_ticks")),
+        ("SECONDARY DIAGNOSTIC FAMILY", ("mean_hp_frac", "abort_switches", "short_abort_bursts")),
+    ]
+
+    for fam_name, metrics in families:
+        print(f"\n--- {fam_name} (Paired Wilcoxon + Holm within metric [4 comps] & family-wide + r_rb) ---")
+        # Collect family-wide p-values too for strict reporting
+        fam_records = []
+        for metric in metrics:
+            x = full_df[metric].to_numpy()
+            p_raw, rrbs = [], []
+            for base in baselines:
+                y = df[df["variant"] == base].sort_values("seed").reset_index(drop=True)[metric].to_numpy()
+                p, r_rb = paired_wilcoxon_stats(x, y)
+                p_raw.append(p)
+                rrbs.append(r_rb)
+            p_metric_holm = holm_bonferroni(p_raw)
+            for base, pr, pmh, r_rb in zip(baselines, p_raw, p_metric_holm, rrbs):
+                fam_records.append((metric, base, pr, pmh, r_rb))
+
+        p_fam_holm = holm_bonferroni([rec[2] for rec in fam_records])
+        cur_m = None
+        for (metric, base, pr, pmh, r_rb), pfh in zip(fam_records, p_fam_holm):
+            if metric != cur_m:
+                print(f"Metric: {metric}")
+                cur_m = metric
+            print(
+                f"  vs {base:15s}: p_holm(4)={pmh:.3e} ({sig_stars(pmh):3s}) | "
+                f"p_holm(fam)={pfh:.3e} ({sig_stars(pfh):3s}) | r_rb={r_rb:+.3f}"
+            )
+
+    # Non-inferiority test for rescue_rate: Full Fear-EBDI vs Rational-BDI (margin = -5 pp)
+    r_full = full_df["rescue_rate"].to_numpy()
+    r_rat = df[df["variant"] == "rational"].sort_values("seed").reset_index(drop=True)["rescue_rate"].to_numpy()
+    diff = r_full - r_rat
+    lo95, hi95 = bootstrap_ci(diff, n_boot=10000, seed=0)
+    _, p_ni_w = stats.wilcoxon(diff + 0.05, alternative="greater")
+    print(
+        f"\n--- Rescue Non-Inferiority (Full vs Rational, post-hoc margin Delta_NI = -5.0 pp) ---\n"
+        f"  Mean diff = {diff.mean()*100:+.2f} pp (median {np.median(diff)*100:+.2f} pp), "
+        f"95% paired boot CI = [{lo95*100:+.2f}, {hi95*100:+.2f}] pp | "
+        f"One-sided Wilcoxon p = {p_ni_w:.3e}"
+    )
+
+
+def print_coping_factorial() -> None:
+    path = "results/exp1_coping_factorial.csv"
+    if not os.path.exists(path):
+        print(f"\n[Skipping 2x2 factorial: {path} not found yet]")
+        return
+
+    df = pd.read_csv(path)
+    print("\n================ EXPERIMENT 1D: 2x2 LAZARUS COPING FACTORIAL (60 PAIRED SEEDS) ================")
+    cell_order = [
+        ("A_eta0_suppOff", "A: eta=0.00, Supp=Off"),
+        ("B_eta75_suppOff", "B: eta=0.75, Supp=Off"),
+        ("C_eta0_suppOn", "C: eta=0.00, Supp=On "),
+        ("D_eta75_suppOn", "D: eta=0.75, Supp=On "),
+    ]
+    dfs = {}
+    for cid, lbl in cell_order:
+        sub = df[df["cell"] == cid].sort_values("seed").reset_index(drop=True)
+        dfs[cid] = sub
+        print(
+            f"{lbl} | R={sub['rescue_rate'].mean():5.1%} +/- {sub['rescue_rate'].std(ddof=1):4.1%} | "
+            f"S={sub['survival_rate'].mean():5.1%} +/- {sub['survival_rate'].std(ddof=1):4.1%} | "
+            f"HP={sub['mean_hp_frac'].mean():5.1%} | F1={sub['composite_f1'].mean():.3f} | "
+            f"AbT={sub['abort_ticks'].mean():5.1f} +/- {sub['abort_ticks'].std(ddof=1):5.1f} | "
+            f"AbSw={sub['abort_switches'].mean():4.1f} | Supp={sub['suppressions'].mean():4.1f}"
+        )
+
+    print("\n--- Paired Main Effects & Interaction (60 matched seeds, Wilcoxon + r_rb + 95% Boot CI) ---")
+    A, B, C, D = (dfs[c] for c, _ in cell_order)
+    for metric in ("abort_ticks", "abort_switches", "survival_rate", "mean_hp_frac", "rescue_rate", "composite_f1"):
+        a, b, c, d = A[metric].to_numpy(), B[metric].to_numpy(), C[metric].to_numpy(), D[metric].to_numpy()
+        effs = [
+            ("Main Effect eta  [(B+D)-(A+C)]/2", 0.5 * ((b + d) - (a + c))),
+            ("Main Effect Supp [(C+D)-(A+B)]/2", 0.5 * ((c + d) - (a + b))),
+            ("Interaction      (D-C)-(B-A)    ", (d - c) - (b - a)),
+            ("Simple: B vs A   (pure eta)     ", b - a),
+            ("Simple: C vs A   (pure Supp)    ", c - a),
+            ("Simple: D vs A   (combined)     ", d - a),
+        ]
+        print(f"Metric: {metric}")
+        zeros = np.zeros_like(a)
+        for name, delta in effs:
+            p, r_rb = paired_wilcoxon_stats(delta, zeros)
+            lo, hi = bootstrap_ci(delta, n_boot=5000, seed=0)
+            scale = 100.0 if metric in ("rescue_rate", "survival_rate", "mean_hp_frac") else 1.0
+            unit = "pp" if scale == 100.0 else ""
+            print(
+                f"  {name}: {delta.mean()*scale:+6.2f}{unit:2s} "
+                f"[{lo*scale:+6.2f}, {hi*scale:+6.2f}] | p={p:.3e} ({sig_stars(p):3s}) | r_rb={r_rb:+.3f}"
+            )
 
 
 def print_exp2_summary() -> None:
     df2 = pd.read_csv("results/exp2_contagion.csv")
-    print("\n================ EXPERIMENT 2: CONTAGION SWEEP (50 SEEDS/LEVEL) ================")
+    print("\n================ EXPERIMENT 2: CONTAGION & EARLY-WARNING TELEMETRY (50 SEEDS/LEVEL) ================")
     grp = df2.groupby(["share_beliefs", "kappa"]).agg(
         rescue=("rescue_rate", "mean"),
         surv=("survival_rate", "mean"),
@@ -106,39 +182,77 @@ def print_exp2_summary() -> None:
         s_abort=("scout_abort_ticks", "mean"),
         r_abort=("responder_abort_ticks", "mean"),
         panic=("collective_panic_ticks", "mean"),
+        vig_t=("first_resp_vig_tick", "mean"),
+        c_shifts=("causal_mode_shifts", "mean"),
+        c_safer=("causal_safer_reroutes", "mean"),
     ).reset_index()
     for _, row in grp.iterrows():
         lbl = "No-Comm" if not row["share_beliefs"] else f"kappa={row['kappa']:.2f}"
         print(
-            f"{lbl:11s} | Rescue: {row['rescue']:5.1%} | Surv: {row['surv']:5.1%} | "
-            f"HP: {row['hp']:5.1%} | F1: {row['f1']:.3f} | "
-            f"Abort(S/R): {row['s_abort']:5.1f}/{row['r_abort']:5.1f} | PanicTicks: {row['panic']:5.1f}"
+            f"{lbl:11s} | R={row['rescue']:5.1%} | S={row['surv']:5.1%} | HP={row['hp']:5.1%} | "
+            f"F1={row['f1']:.3f} | Ab(S/R)={row['s_abort']:4.1f}/{row['r_abort']:4.1f} | "
+            f"Pan={row['panic']:4.1f} | 1stVig={row['vig_t']:4.1f} | CShift={row['c_shifts']:4.2f} | CSafer={row['c_safer']:4.2f}"
         )
 
-    df_yd = pd.read_csv("results/exp1_yerkes_dodson.csv")
-    yd_grp = (
-        df_yd.groupby(["lam", "alpha"])[["rescue_rate", "survival_rate", "composite_f1"]]
-        .mean()
-        .reset_index()
-    )
-    best = yd_grp.loc[yd_grp["composite_f1"].idxmax()]
-    print(
-        f"\nYerkes-Dodson Peak F1: alpha={best['alpha']:.2f}, lam={best['lam']:.2f} "
-        f"-> Rescue={best['rescue_rate']:.1%}, Surv={best['survival_rate']:.1%}, F1={best['composite_f1']:.3f}"
-    )
+    k0 = df2[(df2["share_beliefs"] == True) & (df2["kappa"] == 0.0)].sort_values("seed").reset_index(drop=True)
+    k60 = df2[(df2["share_beliefs"] == True) & (df2["kappa"] == 0.60)].sort_values("seed").reset_index(drop=True)
+    k75 = df2[(df2["share_beliefs"] == True) & (df2["kappa"] == 0.75)].sort_values("seed").reset_index(drop=True)
+
+    print("\n--- Paired Tests: kappa=0.75 vs kappa=0.00 (Wilcoxon + matched-pairs r_rb) ---")
+    for col in (
+        "survival_rate",
+        "composite_f1",
+        "mean_hp_frac",
+        "rescue_rate",
+        "first_resp_vig_tick",
+        "responder_abort_ticks",
+        "collective_panic_ticks",
+        "causal_mode_shifts",
+        "causal_safer_reroutes",
+    ):
+        valid = (~k0[col].isna()) & (~k75[col].isna())
+        x = k75.loc[valid, col].to_numpy()
+        y = k0.loc[valid, col].to_numpy()
+        p, r_rb = paired_wilcoxon_stats(x, y)
+        print(f"  {col:22s}: {x.mean():6.3f} vs {y.mean():6.3f} (n={len(x)}) | p={p:.3e} ({sig_stars(p):3s}) | r_rb={r_rb:+.3f}")
+
+    print("\n--- Paired Tests: kappa=0.60 vs kappa=0.00 (Peak Panic/Abort check) ---")
+    for col in ("responder_abort_ticks", "collective_panic_ticks"):
+        x = k60[col].to_numpy()
+        y = k0[col].to_numpy()
+        p, r_rb = paired_wilcoxon_stats(x, y)
+        print(f"  {col:22s}: {x.mean():6.2f} vs {y.mean():6.2f} | p={p:.3e} ({sig_stars(p):3s}) | r_rb={r_rb:+.3f}")
+
+    ev_path = "results/exp2_early_warning_events.csv"
+    if os.path.exists(ev_path):
+        ev = pd.read_csv(ev_path)
+        ev75 = ev[ev["kappa"] == 0.75]
+        print("\n--- Event-Level Stage Lags at kappa=0.75 ---")
+        for et in ("alarm_to_signal", "signal_to_shift"):
+            sub = ev75[ev75["event_type"] == et]["lag_ticks"]
+            if len(sub) > 0:
+                q25, med, q75 = np.percentile(sub, [25, 50, 75])
+                print(
+                    f"  {et:18s}: n={len(sub):4d} | median={med:.1f} ticks (IQR [{q25:.1f}, {q75:.1f}]) | mean={sub.mean():.2f}"
+                )
 
 
 def make_figures() -> None:
     os.makedirs("results/figures", exist_ok=True)
-    plt.rcParams.update({"font.size": 10, "axes.spines.top": False, "axes.spines.right": False})
+    plt.rcParams.update({"font.size": 9.5, "axes.spines.top": False, "axes.spines.right": False})
 
-    # --- Figure 1: Multi-Agent 4-Baseline Ablation ---
     df1 = pd.read_csv("results/exp1_multi_ablation.csv")
-    order = ["rational", "rule_threshold", "fear_no_coping", "full_fear"]
-    names = ["Rational\nBDI", "Rule\nThreshold", "Fear-EBDI\n(No Coping)", "Full\nFear-EBDI"]
-    colors = ["#4C72B0", "#DD8452", "#55A868", "#C44E52"]
+    order = ["rational", "rule_threshold", "adaptive_rule", "fear_no_coping", "full_fear"]
+    names = [
+        "Rational\nBDI",
+        "Rule\nThreshold",
+        "Adaptive\nRule",
+        "Fear-EBDI\n(No Coping)",
+        "Full\nFear-EBDI",
+    ]
+    colors = ["#4C72B0", "#DD8452", "#937860", "#55A868", "#C44E52"]
 
-    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.2))
+    fig, axes = plt.subplots(1, 3, figsize=(14.5, 4.0))
     for ax, metric, ylabel in zip(
         axes,
         ["rescue_rate", "survival_rate", "mean_hp_frac"],
@@ -164,7 +278,7 @@ def make_figures() -> None:
         ax.set_ylabel(ylabel)
         ax.set_ylim(0, 1.15)
         ax.grid(axis="y", alpha=0.25)
-        # Place percentage label cleanly above the top of each error bar
+        ax.tick_params(axis="x", labelsize=8.5)
         for b, m, hi_err in zip(bars, means, cis_arr[1]):
             ax.text(
                 b.get_x() + b.get_width() / 2,
@@ -172,17 +286,15 @@ def make_figures() -> None:
                 f"{m:.1%}",
                 ha="center",
                 va="bottom",
-                fontsize=9,
+                fontsize=8.5,
             )
-    fig.suptitle("Multi-Agent SAR Ablation (N = 60 Paired Seeds, 95% Bootstrap CI)", fontsize=12)
     plt.tight_layout()
     fig.savefig("results/figures/fig1_ablation.pdf", dpi=300)
     fig.savefig("results/figures/fig1_ablation.png", dpi=300)
     plt.close(fig)
 
-    # --- Figure 2: Yerkes-Dodson 2D Sensitivity Heatmaps ---
     df_yd = pd.read_csv("results/exp1_yerkes_dodson.csv")
-    fig, axes = plt.subplots(1, 3, figsize=(14, 4.0))
+    fig, axes = plt.subplots(1, 3, figsize=(14, 3.8))
     for ax, metric, title, cmap in zip(
         axes,
         ["rescue_rate", "survival_rate", "composite_f1"],
@@ -212,26 +324,13 @@ def make_figures() -> None:
                         if (norm_v > 0.55 if cmap == "YlGn" else norm_v < 0.50)
                         else "black"
                     )
-                    ax.text(
-                        c,
-                        r,
-                        f"{val:.2f}",
-                        ha="center",
-                        va="center",
-                        color=txt_col,
-                        fontsize=8,
-                    )
+                    ax.text(c, r, f"{val:.2f}", ha="center", va="center", color=txt_col, fontsize=8)
         plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-    fig.suptitle(
-        r"Yerkes–Dodson Adaptive Trade-off Across $(\alpha, \lambda)$ (N = 25 Seeds/Cell)",
-        fontsize=12,
-    )
     plt.tight_layout()
     fig.savefig("results/figures/fig2_yerkes_dodson.pdf", dpi=300)
     fig.savefig("results/figures/fig2_yerkes_dodson.png", dpi=300)
     plt.close(fig)
 
-    # --- Figure 3: Social Contagion Phase Transition ---
     df2 = pd.read_csv("results/exp2_contagion.csv")
     df_comm = df2[df2["share_beliefs"] == True]
     grp = df_comm.groupby("kappa").agg(
@@ -241,7 +340,7 @@ def make_figures() -> None:
         panic=("collective_panic_ticks", "mean"),
     ).reset_index()
 
-    fig, ax1 = plt.subplots(figsize=(8.0, 4.5))
+    fig, ax1 = plt.subplots(figsize=(8.0, 4.3))
     ax1.plot(grp["kappa"], grp["rescue"], "o-", color="#4C72B0", lw=2, label="Victim Rescue Rate")
     ax1.plot(grp["kappa"], grp["surv"], "s-", color="#55A868", lw=2, label="Agent Survival Rate")
     ax1.set_xlabel(r"Social Fear Contagion Susceptibility $\kappa$")
@@ -258,15 +357,11 @@ def make_figures() -> None:
     lines1, labels1 = ax1.get_legend_handles_labels()
     lines2, labels2 = ax2.get_legend_handles_labels()
     ax1.legend(lines1 + lines2, labels1 + labels2, loc="center right", fontsize=8.5)
-    plt.title(
-        r"Multi-Agent Social Fear Contagion Dynamics (N = 50 Paired Seeds per $\kappa$)",
-        fontsize=11.5,
-    )
     plt.tight_layout()
     fig.savefig("results/figures/fig3_contagion.pdf", dpi=300)
     fig.savefig("results/figures/fig3_contagion.png", dpi=300)
     plt.close(fig)
-    print("\nSaved all 3 figures to results/figures/")
+    print("\nSaved all 3 clean figures to results/figures/")
 
 
 if __name__ == "__main__":
@@ -274,5 +369,6 @@ if __name__ == "__main__":
     df_single = pd.read_csv("results/exp1_single_ablation.csv")
     print_stats_and_latex(df_multi, "EXPERIMENT 1A: MULTI-AGENT ABLATION (60 SEEDS)")
     print_stats_and_latex(df_single, "EXPERIMENT 1B: SINGLE-AGENT ABLATION (60 SEEDS)")
+    print_coping_factorial()
     print_exp2_summary()
     make_figures()
