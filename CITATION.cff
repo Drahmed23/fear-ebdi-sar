@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software or dataset, please cite it as below."
+title: "Fear-EBDI: Prospect-Based Computational Fear Architecture for Multi-Agent SAR"
+version: "1.0.0"
+date-released: "2026-12-21"
+authors:
+  - family-names: "Dridi"
+    given-names: "Ahmed"
+    orcid: "https://orcid.org/0009-0001-1619-2989"
+    affiliation: "Independent Researcher"
+repository-code: "https://github.com/Drahmed23/fear-ebdi-sar"
+keywords:
+  - emotional BDI
+  - multi-agent systems
+  - search and rescue
+  - computational fear
+  - OCC appraisal
+  - Lazarus coping
+abstract: >-
+  Official Python implementation, theorem verification suite, five nested
+  BDI/heuristic baselines, 2x2 Lazarus coping factorial, causal contagion
+  telemetry, and 2,090-episode Monte Carlo datasets for Fear-EBDI.
