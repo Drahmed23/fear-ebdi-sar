@@ -75,9 +75,10 @@ def print_stats_and_latex(df: pd.DataFrame, title: str) -> None:
     baselines = ("rational", "rule_threshold", "adaptive_rule", "fear_no_coping")
 
     families = [
-        ("PRIMARY CONFIRMATORY FAMILY", ("rescue_rate", "survival_rate", "composite_f1", "abort_ticks")),
-        ("SECONDARY DIAGNOSTIC FAMILY", ("mean_hp_frac", "abort_switches", "short_abort_bursts")),
+        ("PRIMARY CONFIRMATORY FAMILY (H1, m=12)", ("rescue_rate", "survival_rate", "composite_f1")),
+        ("SECONDARY DIAGNOSTIC FAMILY (m=16)", ("mean_hp_frac", "abort_ticks", "abort_switches", "short_abort_bursts")),
     ]
+    
 
     for fam_name, metrics in families:
         print(f"\n--- {fam_name} (Paired Wilcoxon + Holm within metric [4 comps] & family-wide + r_rb) ---")
