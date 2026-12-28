@@ -3,7 +3,7 @@ title: "Fear-EBDI: model description (ODD protocol)"
 author: "Ahmed Dridi, Sci-Society Lab"
 ---
 
-This document follows the ODD (Overview, Design concepts, Details) protocol for describing individual- and agent-based models, as updated by Grimm et al. (2020). It describes the model as implemented in version 1.0.1 of the code. Its aim is to let a reader rebuild the model without reading the source.
+This document follows the ODD (Overview, Design concepts, Details) protocol for describing individual- and agent-based models, as updated by Grimm et al. (2020). It describes the model as implemented in version 1.1.0 of the code. Its aim is to let a reader rebuild the model without reading the source.
 
 # 1. Purpose and patterns
 
@@ -255,7 +255,8 @@ The timer is the last reported value, and the number of cells includes the start
 
 | Variant | Difference from the full model |
 |-------|--------------------|
-| Rational-BDI | $F = 0$ and CALM at all times, so $\beta = \beta_0$. No suppression or hand-offs. It also does not check whether the next cells look dangerous, so it replans less often than the other variants. This makes it different from the full model with $\alpha = 0$ (Experiment 1C), which does make that check. |
+| Rational-BDI | $F = 0$ and CALM at all times, so $\beta = \beta_0$. No suppression or hand-offs. It also does not check whether the next cells look dangerous, so it replans less often than the other variants. |
+| Rational-BDI + Replan | As Rational-BDI, but it does make that check. It is the same as the full model with $\alpha = 0$. |
 | Rule-Threshold | $F = 1$ and SELF_PRESERVE when any cell in view has $p \geq \theta_{\text{rule}}$; otherwise $F = 0$ and CALM. |
 | Adaptive-Rule | Uses the same appraisal but no memory: $F = E$, and $\tilde p = p$. SELF_PRESERVE if health is below 35%, $S_{\text{esc}} < 0.45$ or $E \geq \theta_{\text{abort}}$. Otherwise VIGILANT if health is below 70%, $S_{\text{esc}} < 0.75$ or $E \geq \theta_{\text{alert}}$. Otherwise CALM. $\beta$ is $\beta_{\max}$, $\beta_0 + \beta_{\max}/2$ or $\beta_0$ in these three modes. |
 | Fear-EBDI (No Coping) | $\eta = 0$, no suppression, no extra weight for handed-off victims. When VIGILANT, hands off every victim whose path survival is below $s_{\min}$, even with charges left. |
@@ -319,13 +320,13 @@ The timer is the last reported value, and the number of cells includes the start
 
 | Experiment | What varies | Seeds | Episodes |
 |------|------------------------|---|---|
-| 1A | five variants, six-agent team | 60 | 300 |
-| 1B | five variants, one Responder alone | 60 | 300 |
+| 1A | six variants, six-agent team | 60 | 360 |
+| 1B | six variants, one Responder alone | 60 | 360 |
 | 1C | $\alpha$ in {0, 0.3, 0.6, 0.9, 1.2, 1.5, 1.75} × $\lambda$ in {0.05, 0.10, 0.15, 0.25} | 25 | 700 |
 | 1D | $\eta$ in {0, 0.75} × suppression off or on; hand-off weight always on | 60 | 240 |
 | 2 | no communication, or $\kappa$ from 0 to 1.20 in steps of 0.15 and 1.30; $\alpha = 0.55$ | 50 | 550 |
 
-Other parameters keep the values in Tables 1 to 3. The total is 2,090 episodes.
+Other parameters keep the values in Tables 1 to 3. The total is 2,210 episodes.
 
 # References
 

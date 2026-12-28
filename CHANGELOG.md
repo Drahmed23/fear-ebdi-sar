@@ -1,10 +1,14 @@
 # Changelog
 
-## 1.0.1 (unreleased)
+## 1.1.0 (unreleased)
 
-No change to the model or to any published result. All 2,090 episodes were rerun
-with this version, and every value shared with the 1.0.0 data files agrees to
-within floating-point rounding.
+The published results of the five original variants are unchanged. All 2,090 episodes
+were rerun, and every value shared with the 1.0.0 data files agrees to within
+floating-point rounding.
+
+This version adds a sixth variant, Rational-BDI + Replan. In 1.0.0, Rational-BDI was the
+only variant that did not replan when the next cells looked dangerous, and this was not
+documented. The new variant separates the effect of fear from the effect of replanning.
 
 ### Fixed
 - `run_step3_verify.py` stopped at the Theorem 4 check because of an outdated call.
@@ -15,6 +19,8 @@ within floating-point rounding.
   match the paper exactly.
 
 ### Added
+- Variant `rational_replan` in Experiments 1A and 1B (120 new episodes, 2,210 in total).
+  Family-wide p-values now cover 15 and 20 tests instead of 12 and 16.
 - `docs/ODD.md`: model description following the ODD protocol.
 - Holm-adjusted `p_H2` and `p_exp` values in the output of `stats_plots.py`.
 - Options in `replay_viewer.py` to choose the episode and to save a single frame.

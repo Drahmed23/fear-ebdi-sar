@@ -1,7 +1,7 @@
-"""Experiments 1A-1C: five-variant ablation and fear-sensitivity sweep.
+"""Experiments 1A-1C: six-variant ablation and fear-sensitivity sweep.
 
-1A  six-agent team,   5 variants x 60 seeds  -> results/exp1_multi_ablation.csv
-1B  single Responder, 5 variants x 60 seeds  -> results/exp1_single_ablation.csv
+1A  six-agent team,   6 variants x 60 seeds  -> results/exp1_multi_ablation.csv
+1B  single Responder, 6 variants x 60 seeds  -> results/exp1_single_ablation.csv
 1C  alpha x lambda sweep, 28 cells x 25 seeds -> results/exp1_yerkes_dodson.csv
 
 Run with: python -m experiments.exp1_ablation [--skip-sweep]
@@ -13,6 +13,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 import pandas as pd
 
+from src.agent.bdi_core import FEARLESS_VARIANTS, VARIANTS
 from src.config import FearParams
 from src.simulation import (
     MULTI_AGENT_TEAM,
@@ -23,13 +24,6 @@ from src.simulation import (
     ticks_in_mode,
 )
 
-VARIANTS = (
-    "rational",
-    "rule_threshold",
-    "adaptive_rule",
-    "fear_no_coping",
-    "full_fear",
-)
 ABLATION_SEEDS = 60
 SWEEP_SEEDS = 25
 SWEEP_ALPHAS = (0.00, 0.30, 0.60, 0.90, 1.20, 1.50, 1.75)
@@ -45,7 +39,7 @@ def _run_single_sim(args: tuple) -> dict:
     variant, seed, alpha, lam, kappa, team_mode = args
     params = FearParams(
         dt=0.5,
-        alpha=0.0 if variant == "rational" else alpha,
+        alpha=0.0 if variant in FEARLESS_VARIANTS else alpha,
         lam=lam,
         kappa=kappa,
     )

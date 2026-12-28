@@ -9,14 +9,14 @@ import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 import numpy as np
 
-from src.agent.bdi_core import VARIANTS
+from src.agent.bdi_core import FEARLESS_VARIANTS, VARIANTS
 from src.config import BASE, OBSTACLE, FearParams
 from src.simulation import build_episode, run_episode
 
 
 def record_episode(variant: str = "full_fear", seed: int = 3, kappa: float = 0.0):
     """Run one episode and keep what is needed to draw every tick."""
-    params = FearParams(alpha=0.0 if variant == "rational" else 0.55, kappa=kappa)
+    params = FearParams(alpha=0.0 if variant in FEARLESS_VARIANTS else 0.55, kappa=kappa)
     env, agents = build_episode(seed, params, variant=variant)
     frames = []
 

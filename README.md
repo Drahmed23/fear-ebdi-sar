@@ -39,10 +39,10 @@ The sanity benchmark uses a lower fear sensitivity (alpha = 0.55) than Experimen
 
 ## Reproducing the paper's results
 
-The 2,090 episodes take about 10 minutes of processor time in total. The scripts use all processor cores but one. Run everything from the main folder. Each script overwrites its own files in `results/`.
+The 2,210 episodes take about 10 minutes of processor time in total. The scripts use all processor cores but one. Run everything from the main folder. Each script overwrites its own files in `results/`.
 
 ```bash
-python -m experiments.exp1_ablation          # Exp. 1A, 1B, 1C: 1,300 episodes
+python -m experiments.exp1_ablation          # Exp. 1A, 1B, 1C: 1,420 episodes
 python -m experiments.exp1_coping_factorial  # Exp. 1D: 240 episodes
 python -m experiments.exp2_contagion         # Exp. 2: 550 episodes
 python -m experiments.stats_plots            # all tables, tests and figures
@@ -69,7 +69,7 @@ python replay_viewer.py --save-frame frame.png --tick 70   # no window needed
 | `src/agent/beliefs.py` | Beliefs, sensing and messages |
 | `src/agent/appraisal.py` | Threat, coping, fear dynamics and modes |
 | `src/agent/planner.py` | Risk-weighted path planning |
-| `src/agent/bdi_core.py` | The agent and its four baselines |
+| `src/agent/bdi_core.py` | The agent and its five baselines |
 | `src/simulation.py` | The episode loop shared by every script |
 | `experiments/` | Experiments, statistics and figures |
 | `results/` | Published data and figures |
@@ -77,7 +77,7 @@ python replay_viewer.py --save-frame frame.png --tick 70   # no window needed
 
 ## Citation
 
-If you use this architecture, code, or 2,090-episode SAR benchmark, please cite both the preprint and the software archive:
+If you use this architecture, code, or 2,210-episode SAR benchmark, please cite both the preprint and the software archive:
 
 ```bibtex
 @misc{dridi2026fearebdi_preprint,

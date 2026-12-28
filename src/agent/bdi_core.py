@@ -1,4 +1,4 @@
-"""The Fear-EBDI agent and the four baselines it is compared with."""
+"""The Fear-EBDI agent and the five baselines it is compared with."""
 from __future__ import annotations
 from dataclasses import replace
 from typing import Dict, List, Optional, Set, Tuple
@@ -18,18 +18,21 @@ Action = Tuple[str, object]  # (action name, payload), see SAREnvironment.step
 
 VARIANTS = (
     "rational",
+    "rational_replan",
     "rule_threshold",
     "adaptive_rule",
     "fear_no_coping",
     "full_fear",
 )
+FEARLESS_VARIANTS = ("rational", "rational_replan")
 
 
 class FearEBDIAgent:
     """One agent: beliefs, fear, behavior mode and intention.
 
     `variant` selects the decision model:
-        rational        no fear; constant low risk aversion.
+        rational        no fear; constant low risk aversion; keeps its path until it is used up.
+        rational_replan as rational, but replans when the next cells look dangerous.
         rule_threshold  retreats whenever a visible cell looks dangerous.
         adaptive_rule   same appraisal as Fear-EBDI, fixed cutoffs, no memory.
         fear_no_coping  fear dynamics without attenuation, suppression or hand-off priority.
@@ -100,7 +103,7 @@ class FearEBDIAgent:
 
     def risk_aversion_beta(self) -> float:
         """Weight on danger in path planning; rises with fear (or with the mode)."""
-        if self.variant == "rational":
+        if self.variant in FEARLESS_VARIANTS:
             return self.params.beta_0
         if self.variant == "adaptive_rule":
             if self.mode == "SELF_PRESERVE":
@@ -141,7 +144,10 @@ class FearEBDIAgent:
         return ("MOVE", path[1 : 1 + self.caps.speed])
 
     def _plan_failed(self, pos: Coord) -> bool:
-        """True if the path is used up or its next cells look dangerous."""
+        """True if the path is used up or its next cells look dangerous.
+
+        The plain rational variant does not look at the next cells.
+        """
         if len(self.active_path) <= 1 or self.active_path[0] != pos:
             return True
         if self.variant != "rational":
@@ -261,7 +267,7 @@ class FearEBDIAgent:
         self, obs: dict, packets: List[BeliefPacket]
     ) -> Dict[str, object]:
         """Update `fear` and `mode` for this variant; return contagion telemetry."""
-        if self.variant == "rational":
+        if self.variant in FEARLESS_VARIANTS:
             self.fear = 0.0
             self.mode = "CALM"
         elif self.variant == "rule_threshold":

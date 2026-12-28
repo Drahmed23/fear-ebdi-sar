@@ -12,6 +12,8 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from scipy import stats
 
+from src.agent.bdi_core import FEARLESS_VARIANTS, VARIANTS
+
 
 def read_results(path: str) -> pd.DataFrame:
     """Read a results file without changing the last digit of any number.
@@ -72,9 +74,10 @@ def sig_stars(p: float) -> str:
 def print_ablation_stats(df: pd.DataFrame, title: str) -> None:
     """Summaries, paired tests and the non-inferiority check for one ablation."""
     print(f"\n================ {title} ================")
-    order = ["rational", "rule_threshold", "adaptive_rule", "fear_no_coping", "full_fear"]
+    order = list(VARIANTS)
     labels = {
         "rational": "Rational-BDI",
+        "rational_replan": "Rational-BDI + Replan",
         "rule_threshold": "Rule-Threshold",
         "adaptive_rule": "Adaptive-Rule",
         "fear_no_coping": "Fear-EBDI (No Coping)",
@@ -92,15 +95,15 @@ def print_ablation_stats(df: pd.DataFrame, title: str) -> None:
         )
 
     full_df = df[df["variant"] == "full_fear"].sort_values("seed").reset_index(drop=True)
-    baselines = ("rational", "rule_threshold", "adaptive_rule", "fear_no_coping")
+    baselines = VARIANTS[:-1]
 
     families = [
-        ("PRIMARY CONFIRMATORY FAMILY (H1, m=12)", ("rescue_rate", "survival_rate", "composite_f1")),
-        ("SECONDARY DIAGNOSTIC FAMILY (m=16)", ("mean_hp_frac", "abort_ticks", "abort_switches", "short_abort_bursts")),
+        ("PRIMARY CONFIRMATORY FAMILY (H1, m=15)", ("rescue_rate", "survival_rate", "composite_f1")),
+        ("SECONDARY DIAGNOSTIC FAMILY (m=20)", ("mean_hp_frac", "abort_ticks", "abort_switches", "short_abort_bursts")),
     ]
 
     for fam_name, metrics in families:
-        print(f"\n--- {fam_name} (Paired Wilcoxon + Holm within metric [4 comps] & family-wide + r_rb) ---")
+        print(f"\n--- {fam_name} (Paired Wilcoxon + Holm within metric [5 comps] & family-wide + r_rb) ---")
         # Collect family-wide p-values too for strict reporting
         fam_records = []
         for metric in metrics:
@@ -122,22 +125,24 @@ def print_ablation_stats(df: pd.DataFrame, title: str) -> None:
                 print(f"Metric: {metric}")
                 cur_m = metric
             print(
-                f"  vs {base:15s}: p_holm(4)={pmh:.3e} ({sig_stars(pmh):3s}) | "
+                f"  vs {base:15s}: p_holm(5)={pmh:.3e} ({sig_stars(pmh):3s}) | "
                 f"p_holm(fam)={pfh:.3e} ({sig_stars(pfh):3s}) | r_rb={r_rb:+.3f}"
             )
 
-    # Non-inferiority test for rescue_rate: Full Fear-EBDI vs Rational-BDI (margin = -5 pp)
+    # Non-inferiority of rescue_rate against both fearless baselines (margin = -5 pp)
     r_full = full_df["rescue_rate"].to_numpy()
-    r_rat = df[df["variant"] == "rational"].sort_values("seed").reset_index(drop=True)["rescue_rate"].to_numpy()
-    diff = r_full - r_rat
-    lo95, hi95 = bootstrap_ci(diff, n_boot=10000, seed=0)
-    _, p_ni_w = stats.wilcoxon(diff + 0.05, alternative="greater")
-    print(
-        f"\n--- Rescue Non-Inferiority (Full vs Rational, post-hoc margin Delta_NI = -5.0 pp) ---\n"
-        f"  Mean diff = {diff.mean()*100:+.2f} pp (median {np.median(diff)*100:+.2f} pp), "
-        f"95% paired boot CI = [{lo95*100:+.2f}, {hi95*100:+.2f}] pp | "
-        f"One-sided Wilcoxon p = {p_ni_w:.3e}"
-    )
+    print("\n--- Rescue Non-Inferiority (post-hoc margin Delta_NI = -5.0 pp) ---")
+    for base in FEARLESS_VARIANTS:
+        r_base = df[df["variant"] == base].sort_values("seed")["rescue_rate"].to_numpy()
+        diff = r_full - r_base
+        lo95, hi95 = bootstrap_ci(diff, n_boot=10000, seed=0)
+        _, p_ni_w = stats.wilcoxon(diff + 0.05, alternative="greater")
+        print(
+            f"  Full vs {labels[base]:21s}: mean diff = {diff.mean()*100:+.2f} pp "
+            f"(median {np.median(diff)*100:+.2f} pp), "
+            f"95% paired boot CI = [{lo95*100:+.2f}, {hi95*100:+.2f}] pp | "
+            f"One-sided Wilcoxon p = {p_ni_w:.3e}"
+        )
 
 
 def print_coping_factorial() -> None:
@@ -307,17 +312,18 @@ def save_figure(fig: plt.Figure, name: str) -> None:
 
 
 def plot_ablation() -> None:
-    """Figure 1: outcomes of the five variants with 95% bootstrap intervals."""
+    """Figure 1: outcomes of the six variants with 95% bootstrap intervals."""
     df1 = read_results("results/exp1_multi_ablation.csv")
-    order = ["rational", "rule_threshold", "adaptive_rule", "fear_no_coping", "full_fear"]
+    order = list(VARIANTS)
     names = [
         "Rational\nBDI",
+        "Rational\n+ Replan",
         "Rule\nThreshold",
         "Adaptive\nRule",
         "Fear-EBDI\n(No Coping)",
         "Full\nFear-EBDI",
     ]
-    colors = ["#4C72B0", "#DD8452", "#937860", "#55A868", "#C44E52"]
+    colors = ["#4C72B0", "#8FAAD0", "#DD8452", "#937860", "#55A868", "#C44E52"]
 
     fig, axes = plt.subplots(1, 3, figsize=(14.5, 4.0))
     for ax, metric, ylabel in zip(
@@ -346,7 +352,7 @@ def plot_ablation() -> None:
         ax.set_ylabel(ylabel)
         ax.set_ylim(0, 1.15)
         ax.grid(axis="y", alpha=0.25)
-        ax.tick_params(axis="x", labelsize=8.5)
+        ax.tick_params(axis="x", labelsize=7.5)
         for b, m, hi_err in zip(bars, means, cis_arr[1], strict=True):
             ax.text(
                 b.get_x() + b.get_width() / 2,
