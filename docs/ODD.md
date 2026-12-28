@@ -125,11 +125,11 @@ The model uses no input data to represent processes that change over time.
 
 A free cell that is not burning ignites with probability
 
-$$P_{\text{ign}}(v) = 1 - \prod_{u \in N(v)} \bigl(1 - p_{sp}\, h(u)\bigr),$$
+$$P_{\text{ign}}(v) = 1 - \prod_{u \in N(v)} \bigl(1 - p_{sp} h(u)\bigr),$$
 
 where $N(v)$ are its four neighbors. A newly ignited cell has intensity $h_{\text{init}}$. A burning cell grows as
 
-$$h \leftarrow h + g\, h\,(1 - h).$$
+$$h \leftarrow h + g h (1 - h).$$
 
 Each suppression aimed at a burning cell then subtracts the agent's suppression power from $h$, down to a minimum of 0. A cell whose fire has been put out can ignite again. Obstacles and the base never burn.
 
@@ -145,15 +145,15 @@ Each suppression aimed at a burning cell then subtracts the agent's suppression 
 
 After the fire update, an agent that crossed $n$ cells loses health for each of them:
 
-$$\text{loss} = \frac{1}{n}\,(1 - \rho)\, D\, h(v),$$
+$$\text{loss} = \frac{1}{n} (1 - \rho) D h(v),$$
 
 where $\rho$ is its armor and $D$ the base damage. An agent that stays in place counts as $n = 1$. At zero health the agent dies, and a victim it was carrying is left waiting on that cell.
 
-The timer of each waiting or carried victim falls by $1 + \mu\, h(v)$ per tick. At zero the victim perishes.
+The timer of each waiting or carried victim falls by $1 + \mu h(v)$ per tick. At zero the victim perishes.
 
 ## 7.4 Beliefs
 
-**Prediction.** Each agent applies the ignition formula of Section 7.1 to its beliefs, with $p(u)\,\hat h(u)$ in place of $h(u)$. Only neighbors with $p(u) > 0.15$ count. With the resulting ignition probability $P$, the belief becomes $1 - (1 - p)(1 - P)$.
+**Prediction.** Each agent applies the ignition formula of Section 7.1 to its beliefs, with $p(u) \hat h(u)$ in place of $h(u)$. Only neighbors with $p(u) > 0.15$ count. With the resulting ignition probability $P$, the belief becomes $1 - (1 - p)(1 - P)$.
 
 **Observation.** For each cell in view, the log-odds of $p$ change by $\ln\frac{1 - \varepsilon_{fn}}{\varepsilon_{fp}}$ if fire is reported and by $\ln\frac{\varepsilon_{fn}}{1 - \varepsilon_{fp}}$ if not. The result is limited to between −14 and 14. If fire is reported, $\hat h$ becomes the observed intensity, or 0.35 for a false alarm. If not, $\hat h$ is halved, down to a minimum of 0.05.
 
@@ -173,11 +173,11 @@ The agent appraises three prospects, using its fear from the previous tick to co
 
 **Being injured.** Let $H$ be its current health, and $\mathcal{P}$ its own cell plus the next $K$ cells of its plan:
 
-$$\hat d = \frac{(1-\rho)\,D}{H} \sum_{v \in \mathcal{P}} \tilde p(v)\, \hat h(v), \qquad a_{\text{self}} = w_{\text{surv}} \bigl(1 - e^{-\nu \hat d}\bigr).$$
+$$\hat d = \frac{(1-\rho) D}{H} \sum_{v \in \mathcal{P}} \tilde p(v) \hat h(v), \qquad a_{\text{self}} = w_{\text{surv}} \bigl(1 - e^{-\nu \hat d}\bigr).$$
 
 **Being trapped.** Let $S_{\text{esc}}$ be the survival probability of the best path to the base (Section 7.10, with $\beta = \beta_{\max}$), or 0 if there is no path:
 
-$$a_{\text{trap}} = w_{\text{trap}}\,(1 - S_{\text{esc}}).$$
+$$a_{\text{trap}} = w_{\text{trap}} (1 - S_{\text{esc}}).$$
 
 **Losing a victim.** For each known victim, let $t_{\text{arr}}$ be the Manhattan distance divided by the agent's speed, and $t_{\text{rem}}$ the time the victim is thought to have left:
 
@@ -187,21 +187,21 @@ $$a_{\text{vic}} = \max_{\text{victims}} \frac{w_{\text{vic}}}{1 + e^{-s_{\text{
 
 Coping potential combines suppression charges $U$, resilience and the chance of escape:
 
-$$c_{\text{self}} = c_{\text{trap}} = \omega_1 \frac{U}{U_{\max}} + \omega_2\, \rho\, \frac{H}{H_{\max}} + \omega_3\, S_{\text{esc}} \frac{s}{2}.$$
+$$c_{\text{self}} = c_{\text{trap}} = \omega_1 \frac{U}{U_{\max}} + \omega_2 \rho \frac{H}{H_{\max}} + \omega_3 S_{\text{esc}} \frac{s}{2}.$$
 
 The first term is 0 for agents without charges. $c_{\text{vic}}$ is the same without the first term. The 2 is the speed of the fastest role. The stimulus is the largest threat after coping, limited to between 0 and 1:
 
-$$E = \max_{k \in \{\text{self, trap, vic}\}} a_k\,(1 - \eta\, c_k).$$
+$$E = \max_{k \in \lbrace\text{self, trap, vic}\rbrace} a_k (1 - \eta c_k).$$
 
 ## 7.8 Fear dynamics and contagion
 
-$$F_i \leftarrow F_i + \Delta t \bigl[-\lambda F_i + (1 - F_i)(\alpha E_i + \kappa\, C_i)\bigr].$$
+$$F_i \leftarrow F_i + \Delta t \bigl[-\lambda F_i + (1 - F_i)(\alpha E_i + \kappa C_i)\bigr].$$
 
 Contagion counts only teammates whose reported fear is higher than the agent's own:
 
-$$C_i = \sum_{j:\, F_j > F_i} \frac{w_{ij}}{\max\bigl(1, \sum_k w_{ik}\bigr)}\,(F_j - F_i), \qquad w_{ij} = e^{-d_{ij}/d_0},$$
+$$C_i = \sum_{j: F_j > F_i} \frac{w_{ij}}{\max\bigl(1, \sum_k w_{ik}\bigr)} (F_j - F_i), \qquad w_{ij} = e^{-d_{ij}/d_0},$$
 
-where the sum over $k$ runs over the same teammates and $d_{ij}$ is the straight-line distance to the position in the message. The code rejects parameters that break $\Delta t\,(\lambda + \alpha + \kappa) \leq 1$. Under this condition fear always stays between 0 and 1.
+where the sum over $k$ runs over the same teammates and $d_{ij}$ is the straight-line distance to the position in the message. The code rejects parameters that break $\Delta t (\lambda + \alpha + \kappa) \leq 1$. Under this condition fear always stays between 0 and 1.
 
 ## 7.9 Modes
 
@@ -218,7 +218,7 @@ The gap between $\theta_{\text{abort}}$ and $\theta_{\text{recover}}$ prevents r
 
 Paths are found with the A* algorithm. Entering cell $v$ costs
 
-$$1 + \beta\,(1 - \rho)\bigl[-\ln(1 - \tilde p(v))\bigr], \qquad \beta = \beta_0 + \beta_{\max} \frac{F^{m}}{F^{m} + \theta_{\text{alert}}^{m}}.$$
+$$1 + \beta (1 - \rho)\bigl[-\ln(1 - \tilde p(v))\bigr], \qquad \beta = \beta_0 + \beta_{\max} \frac{F^{m}}{F^{m} + \theta_{\text{alert}}^{m}}.$$
 
 The heuristic is the Manhattan distance to the nearest goal. $\tilde p$ is capped at 0.9999. The survival probability of a path is the product of $1 - \tilde p(v)$ over its cells, excluding the first.
 
@@ -240,14 +240,14 @@ It then takes the first option that applies:
 2. **Retreat** to the base, if in SELF_PRESERVE, with $\beta$ of at least $\beta_{\max}$. Wait there if already in the base.
 3. **Carry** a victim to the base.
 4. **Pick up** a victim on the same cell.
-5. **Suppress** fire, if VIGILANT, with charges left and $c_{\text{self}} \geq \theta_{\text{cope}}$. The target is the cell with the largest $\tilde p\,\hat h$ among its own and the four neighboring cells with $\tilde p \geq \theta_{\text{haz}}$.
+5. **Suppress** fire, if VIGILANT, with charges left and $c_{\text{self}} \geq \theta_{\text{cope}}$. The target is the cell with the largest $\tilde p \hat h$ among its own and the four neighboring cells with $\tilde p \geq \theta_{\text{haz}}$.
 6. **Rescue** a known victim. Victims claimed by a teammate with a lower id are skipped. A VIGILANT agent with no charges also skips victims whose path survival is below $s_{\min}$, and asks teammates to take them over (hand-off). The agent picks the victim with the highest score, defined below.
 7. **Explore** toward the unseen free cell with the smallest distance to the agent plus 0.25 times the distance to an anchor cell. The anchor for agent $i$ is row $7i \bmod 25$, column $11i \bmod 25$, so that teammates spread out.
 8. **Wait**.
 
 The score used in step 6 is
 
-$$\text{score} = \frac{\text{path survival}}{\max(1,\ \text{timer} + \text{number of cells in the path})}.$$
+$$\text{score} = \frac{\text{path survival}}{\max(1, \text{timer} + \text{number of cells in the path})}.$$
 
 The timer is the last reported value, and the number of cells includes the starting cell. An agent with charges multiplies the score by 1.5 for victims that were handed off.
 
