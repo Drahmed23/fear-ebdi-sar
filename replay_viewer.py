@@ -1,62 +1,63 @@
+"""Replay one episode: the map on the left, each agent's fear on the right.
+
+Run with: python replay_viewer.py [--variant V] [--seed N] [--kappa K]
+Add --save-frame FILE --tick T to save one frame instead of opening a window.
+"""
 from __future__ import annotations
+import argparse
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 import numpy as np
 
-from src.agent.bdi_core import FearEBDIAgent
-from src.agent.beliefs import BeliefPacket
-from src.config import EnvConfig, FearParams, RESPONDER_CAPS, SCOUT_CAPS
-from src.env.sar_env import SAREnvironment
+from src.agent.bdi_core import VARIANTS
+from src.config import BASE, OBSTACLE, FearParams
+from src.simulation import build_episode, run_episode
 
 
 def record_episode(variant: str = "full_fear", seed: int = 3, kappa: float = 0.0):
-    cfg = EnvConfig()
+    """Run one episode and keep what is needed to draw every tick."""
     params = FearParams(alpha=0.0 if variant == "rational" else 0.55, kappa=kappa)
-    team_caps = [SCOUT_CAPS] * 3 + [RESPONDER_CAPS] * 3
-    env = SAREnvironment(cfg, team_caps, seed=seed)
-    agents = [
-        FearEBDIAgent(i, caps, env.grid, env.base_cells, cfg, params, variant=variant)
-        for i, caps in enumerate(team_caps)
-    ]
-
+    env, agents = build_episode(seed, params, variant=variant)
     frames = []
-    last_pkts: dict[int, BeliefPacket] = {}
-    while not env.is_done():
-        acts, new_pkts = {}, {}
-        for i, ag in enumerate(agents):
-            obs = env.get_observation(i)
-            inbox = [last_pkts[j] for j in env.comm_neighbors(i) if j in last_pkts]
-            acts[i], new_pkts[i] = ag.step(obs, inbox)
-        env.step(acts)
-        last_pkts = new_pkts
 
+    def record(env, agents) -> None:
         frames.append({
             "tick": env.tick,
             "hazard": env.hazard.copy(),
             "agents": [
-                (b.pos, b.caps.role, b.alive, b.carrying_victim is not None, agents[i].fear, agents[i].mode)
+                (b.pos, b.caps.role, b.alive, b.carrying_victim is not None, agents[i].mode)
                 for i, b in env.bodies.items()
             ],
             "victims": [(v.pos, v.status) for v in env.victims.values()],
             "metrics": env.metrics(),
         })
+
+    run_episode(env, agents, on_tick=record)
     return env.grid, params, agents, frames
 
 
-def play_replay(variant: str = "full_fear", seed: int = 3, kappa: float = 0.0):
+def play_replay(
+    variant: str = "full_fear",
+    seed: int = 3,
+    kappa: float = 0.0,
+    save_frame: str | None = None,
+    tick: int | None = None,
+) -> None:
+    """Animate an episode, or save the frame at `tick` (default: the last one)."""
     grid, params, agents, frames = record_episode(variant, seed, kappa)
     fig, (ax_map, ax_fear) = plt.subplots(1, 2, figsize=(13, 6))
     fig.suptitle(f"Fear-EBDI SAR Replay | Variant={variant} | Seed={seed} | kappa={kappa}", fontsize=13)
 
-    def draw(frame_idx: int):
+    def draw(frame_idx: int) -> None:
+        """Draw both panels for one frame."""
         f = frames[frame_idx]
         ax_map.clear()
         ax_fear.clear()
 
         # Background grid (walls=dark gray, base=soft green, fire=hot colormap)
         rgb = np.ones((grid.shape[0], grid.shape[1], 3)) * 0.96
-        rgb[grid == 1] = [0.22, 0.24, 0.28]
-        rgb[grid == 2] = [0.78, 0.95, 0.80]
+        rgb[grid == OBSTACLE] = [0.22, 0.24, 0.28]
+        rgb[grid == BASE] = [0.78, 0.95, 0.80]
         ax_map.imshow(rgb, origin="upper")
         fire_mask = np.ma.masked_where(f["hazard"] <= 0.0, f["hazard"])
         ax_map.imshow(fire_mask, cmap="inferno_r", vmin=0.0, vmax=1.0, alpha=0.85, origin="upper")
@@ -68,7 +69,7 @@ def play_replay(variant: str = "full_fear", seed: int = 3, kappa: float = 0.0):
 
         # Agents (Scout=triangle, Responder=circle; color reflects mode)
         mode_colors = {"CALM": "royalblue", "VIGILANT": "gold", "SELF_PRESERVE": "crimson", "DEAD": "black"}
-        for idx, ((ar, ac), role, alive, carrying, fear_val, mode) in enumerate(f["agents"]):
+        for idx, ((ar, ac), role, alive, carrying, mode) in enumerate(f["agents"]):
             marker = "^" if role == "scout" else "o"
             color = mode_colors.get(mode, "gray") if alive else "black"
             edge = "lime" if carrying else "white"
@@ -98,10 +99,31 @@ def play_replay(variant: str = "full_fear", seed: int = 3, kappa: float = 0.0):
         ax_fear.legend(loc="upper right", fontsize=8, ncol=2)
         ax_fear.grid(alpha=0.25)
 
-    anim = FuncAnimation(fig, draw, frames=len(frames), interval=120, repeat=False)
+    if save_frame is not None:
+        last = len(frames)
+        draw(min(max(tick or last, 1), last) - 1)
+        plt.tight_layout()
+        fig.savefig(save_frame, dpi=100)
+        print(f"Saved {save_frame}")
+        return
+
+    # Keep a reference to the animation, or Python deletes it before it is shown.
+    _animation = FuncAnimation(fig, draw, frames=len(frames), interval=120, repeat=False)
     plt.tight_layout()
     plt.show()
 
 
+def main() -> None:
+    """Read the command line and show or save the replay."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--variant", choices=VARIANTS, default="full_fear")
+    parser.add_argument("--seed", type=int, default=3)
+    parser.add_argument("--kappa", type=float, default=0.0)
+    parser.add_argument("--save-frame", metavar="FILE")
+    parser.add_argument("--tick", type=int, help="tick to save with --save-frame")
+    args = parser.parse_args()
+    play_replay(args.variant, args.seed, args.kappa, args.save_frame, args.tick)
+
+
 if __name__ == "__main__":
-    play_replay(variant="full_fear", seed=3, kappa=0.0)
+    main()

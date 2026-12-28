@@ -9,7 +9,13 @@
 
 Official implementation and experimental datasets for *"A Prospect-Based Computational Fear Architecture for Emotional BDI Agents in Stochastic Multi-Agent Search and Rescue"* (Dridi, 2026).
 
+![One frame of the replay viewer: the map with fire, agents and victims on the left, and each agent's fear over time on the right](Figure_1.png)
+
+The full model description, in the ODD format, is in [`docs/ODD.md`](docs/ODD.md).
+
 ## Setup
+
+Requires Python 3.10 or later. Tested with Python 3.13 and the package versions in `requirements.txt`.
 
 ```bash
 python -m venv .venv
@@ -20,29 +26,54 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-## Reproducing Paper Results
+If those versions are not available for your Python, run `pip install numpy scipy matplotlib pandas` instead.
 
-1. **Verify Theorems 1–4 & run 15-seed sanity check:**
+## Quick check (under a minute)
+
 ```bash
-python run_step3_verify.py
+python run_step2_check.py     # same seed gives same result; stability guard; rational baseline
+python run_step3_verify.py    # Theorems 1-4, then a 15-seed sanity benchmark
 ```
 
-2. **Run full Monte Carlo experiments (2,090 episodes across Exp. 1A–1D & Exp. 2):**
+The sanity benchmark uses a lower fear sensitivity (alpha = 0.55) than Experiment 1A (alpha = 0.70), so its numbers differ from the paper's.
+
+## Reproducing the paper's results
+
+The 2,090 episodes take about 10 minutes of processor time in total. The scripts use all processor cores but one. Run everything from the main folder. Each script overwrites its own files in `results/`.
+
 ```bash
-python -m experiments.exp1_ablation
-python -m experiments.exp1_coping_factorial
-python -m experiments.exp2_contagion
+python -m experiments.exp1_ablation          # Exp. 1A, 1B, 1C: 1,300 episodes
+python -m experiments.exp1_coping_factorial  # Exp. 1D: 240 episodes
+python -m experiments.exp2_contagion         # Exp. 2: 550 episodes
+python -m experiments.stats_plots            # all tables, tests and figures
 ```
 
-3. **Generate statistical tables (Wilcoxon, Holm–Bonferroni, matched-pairs rank-biserial r) and publication figures:**
-```bash
-python -m experiments.stats_plots
-```
+Seeds are fixed, so the results should match the files in `results/`, apart from rounding in the last digit.
 
-4. **Launch interactive episode replay viewer:**
+To see the tables and figures without running the simulations, run only the last command.
+
+## Watching an episode
+
 ```bash
 python replay_viewer.py
+python replay_viewer.py --variant rational --seed 7
+python replay_viewer.py --save-frame frame.png --tick 70   # no window needed
 ```
+
+## Files
+
+| Path | Contents |
+|---|---|
+| `src/config.py` | All parameters |
+| `src/env/sar_env.py` | The world: grid, fire, victims, agent bodies |
+| `src/agent/beliefs.py` | Beliefs, sensing and messages |
+| `src/agent/appraisal.py` | Threat, coping, fear dynamics and modes |
+| `src/agent/planner.py` | Risk-weighted path planning |
+| `src/agent/bdi_core.py` | The agent and its four baselines |
+| `src/simulation.py` | The episode loop shared by every script |
+| `experiments/` | Experiments, statistics and figures |
+| `results/` | Published data and figures |
+| `docs/ODD.md` | Model description |
 
 ## Citation
 

@@ -1,9 +1,25 @@
+"""Statistical tables and figures for all experiments.
+
+Reads the CSV files in results/ and prints every test reported in the paper.
+Figures are written to results/figures/.
+
+Run with: python -m experiments.stats_plots
+"""
 from __future__ import annotations
 import os
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from scipy import stats
+
+
+def read_results(path: str) -> pd.DataFrame:
+    """Read a results file without changing the last digit of any number.
+
+    The default pandas parser can be off by one unit in the last place. That
+    breaks ties between paired differences and shifts rank-based p-values.
+    """
+    return pd.read_csv(path, float_precision="round_trip")
 
 
 def matched_pairs_rank_biserial(x: np.ndarray, y: np.ndarray) -> float:
@@ -29,6 +45,7 @@ def paired_wilcoxon_stats(x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
 
 
 def bootstrap_ci(arr: np.ndarray, n_boot: int = 2000, seed: int = 0) -> tuple[float, float]:
+    """95% percentile bootstrap interval for the mean."""
     rng = np.random.default_rng(seed)
     means = rng.choice(arr, size=(n_boot, len(arr)), replace=True).mean(axis=1)
     lo, hi = np.percentile(means, [2.5, 97.5])
@@ -36,6 +53,7 @@ def bootstrap_ci(arr: np.ndarray, n_boot: int = 2000, seed: int = 0) -> tuple[fl
 
 
 def holm_bonferroni(p_vals: list[float]) -> list[float]:
+    """Holm-adjusted p-values, in the order given."""
     m = len(p_vals)
     order = np.argsort(p_vals)
     adj = np.empty(m, dtype=float)
@@ -47,10 +65,12 @@ def holm_bonferroni(p_vals: list[float]) -> list[float]:
 
 
 def sig_stars(p: float) -> str:
+    """Conventional significance stars, or "ns"."""
     return "***" if p < 0.001 else ("**" if p < 0.01 else ("*" if p < 0.05 else "ns"))
 
 
-def print_stats_and_latex(df: pd.DataFrame, title: str) -> None:
+def print_ablation_stats(df: pd.DataFrame, title: str) -> None:
+    """Summaries, paired tests and the non-inferiority check for one ablation."""
     print(f"\n================ {title} ================")
     order = ["rational", "rule_threshold", "adaptive_rule", "fear_no_coping", "full_fear"]
     labels = {
@@ -78,7 +98,6 @@ def print_stats_and_latex(df: pd.DataFrame, title: str) -> None:
         ("PRIMARY CONFIRMATORY FAMILY (H1, m=12)", ("rescue_rate", "survival_rate", "composite_f1")),
         ("SECONDARY DIAGNOSTIC FAMILY (m=16)", ("mean_hp_frac", "abort_ticks", "abort_switches", "short_abort_bursts")),
     ]
-    
 
     for fam_name, metrics in families:
         print(f"\n--- {fam_name} (Paired Wilcoxon + Holm within metric [4 comps] & family-wide + r_rb) ---")
@@ -93,12 +112,12 @@ def print_stats_and_latex(df: pd.DataFrame, title: str) -> None:
                 p_raw.append(p)
                 rrbs.append(r_rb)
             p_metric_holm = holm_bonferroni(p_raw)
-            for base, pr, pmh, r_rb in zip(baselines, p_raw, p_metric_holm, rrbs):
+            for base, pr, pmh, r_rb in zip(baselines, p_raw, p_metric_holm, rrbs, strict=True):
                 fam_records.append((metric, base, pr, pmh, r_rb))
 
         p_fam_holm = holm_bonferroni([rec[2] for rec in fam_records])
         cur_m = None
-        for (metric, base, pr, pmh, r_rb), pfh in zip(fam_records, p_fam_holm):
+        for (metric, base, _, pmh, r_rb), pfh in zip(fam_records, p_fam_holm, strict=True):
             if metric != cur_m:
                 print(f"Metric: {metric}")
                 cur_m = metric
@@ -122,12 +141,13 @@ def print_stats_and_latex(df: pd.DataFrame, title: str) -> None:
 
 
 def print_coping_factorial() -> None:
+    """Cell means, main effects and interaction for Experiment 1D."""
     path = "results/exp1_coping_factorial.csv"
     if not os.path.exists(path):
         print(f"\n[Skipping 2x2 factorial: {path} not found yet]")
         return
 
-    df = pd.read_csv(path)
+    df = read_results(path)
     print("\n================ EXPERIMENT 1D: 2x2 LAZARUS COPING FACTORIAL (60 PAIRED SEEDS) ================")
     cell_order = [
         ("A_eta0_suppOff", "A: eta=0.00, Supp=Off"),
@@ -172,8 +192,29 @@ def print_coping_factorial() -> None:
             )
 
 
+    # Confirmatory family H2: the four main effects reported in the paper (p_H2).
+    # The order of additions matters: it decides which paired differences tie.
+    h2_family = (
+        ("eta", "abort_ticks"),
+        ("eta", "abort_switches"),
+        ("suppression", "mean_hp_frac"),
+        ("suppression", "survival_rate"),
+    )
+    p_raw = []
+    for factor, metric in h2_family:
+        a, b, c, d = (cell[metric].to_numpy() for cell in (A, B, C, D))
+        effect = 0.5 * ((b + d) - (a + c) if factor == "eta" else (c + d) - (a + b))
+        p_raw.append(paired_wilcoxon_stats(effect, np.zeros_like(effect))[0])
+    print("\n--- CONFIRMATORY FAMILY (H2, m=4): Holm-adjusted main effects ---")
+    for (factor, metric), p, p_h2 in zip(
+        h2_family, p_raw, holm_bonferroni(p_raw), strict=True
+    ):
+        print(f"  {factor:11s} on {metric:14s}: p={p:.3e} | p_H2={p_h2:.3e} ({sig_stars(p_h2)})")
+
+
 def print_exp2_summary() -> None:
-    df2 = pd.read_csv("results/exp2_contagion.csv")
+    """Outcomes by contagion level and the exploratory tests for Experiment 2."""
+    df2 = read_results("results/exp2_contagion.csv")
     print("\n================ EXPERIMENT 2: CONTAGION & EARLY-WARNING TELEMETRY (50 SEEDS/LEVEL) ================")
     grp = df2.groupby(["share_beliefs", "kappa"]).agg(
         rescue=("rescue_rate", "mean"),
@@ -195,11 +236,15 @@ def print_exp2_summary() -> None:
             f"Pan={row['panic']:4.1f} | 1stVig={row['vig_t']:4.1f} | CShift={row['c_shifts']:4.2f} | CSafer={row['c_safer']:4.2f}"
         )
 
-    k0 = df2[(df2["share_beliefs"] == True) & (df2["kappa"] == 0.0)].sort_values("seed").reset_index(drop=True)
-    k60 = df2[(df2["share_beliefs"] == True) & (df2["kappa"] == 0.60)].sort_values("seed").reset_index(drop=True)
-    k75 = df2[(df2["share_beliefs"] == True) & (df2["kappa"] == 0.75)].sort_values("seed").reset_index(drop=True)
+    k0 = df2[df2["share_beliefs"] & (df2["kappa"] == 0.0)].sort_values("seed").reset_index(drop=True)
+    k60 = df2[df2["share_beliefs"] & (df2["kappa"] == 0.60)].sort_values("seed").reset_index(drop=True)
+    k75 = df2[df2["share_beliefs"] & (df2["kappa"] == 0.75)].sort_values("seed").reset_index(drop=True)
 
-    print("\n--- Paired Tests: kappa=0.75 vs kappa=0.00 (Wilcoxon + matched-pairs r_rb) ---")
+    print(
+        "\n--- EXPLORATORY FAMILY (m=9): kappa=0.75 vs kappa=0.00 "
+        "(Wilcoxon + Holm + matched-pairs r_rb) ---"
+    )
+    records = []
     for col in (
         "survival_rate",
         "composite_f1",
@@ -214,8 +259,13 @@ def print_exp2_summary() -> None:
         valid = (~k0[col].isna()) & (~k75[col].isna())
         x = k75.loc[valid, col].to_numpy()
         y = k0.loc[valid, col].to_numpy()
-        p, r_rb = paired_wilcoxon_stats(x, y)
-        print(f"  {col:22s}: {x.mean():6.3f} vs {y.mean():6.3f} (n={len(x)}) | p={p:.3e} ({sig_stars(p):3s}) | r_rb={r_rb:+.3f}")
+        records.append((col, x, y, *paired_wilcoxon_stats(x, y)))
+    p_exp_values = holm_bonferroni([rec[3] for rec in records])
+    for (col, x, y, p, r_rb), p_exp in zip(records, p_exp_values, strict=True):
+        print(
+            f"  {col:22s}: {x.mean():6.3f} vs {y.mean():6.3f} (n={len(x)}) | "
+            f"p={p:.3e} | p_exp={p_exp:.3e} ({sig_stars(p_exp):3s}) | r_rb={r_rb:+.3f}"
+        )
 
     print("\n--- Paired Tests: kappa=0.60 vs kappa=0.00 (Peak Panic/Abort check) ---")
     for col in ("responder_abort_ticks", "collective_panic_ticks"):
@@ -226,7 +276,7 @@ def print_exp2_summary() -> None:
 
     ev_path = "results/exp2_early_warning_events.csv"
     if os.path.exists(ev_path):
-        ev = pd.read_csv(ev_path)
+        ev = read_results(ev_path)
         ev75 = ev[ev["kappa"] == 0.75]
         print("\n--- Event-Level Stage Lags at kappa=0.75 ---")
         for et in ("alarm_to_signal", "signal_to_shift"):
@@ -239,10 +289,26 @@ def print_exp2_summary() -> None:
 
 
 def make_figures() -> None:
+    """Draw all three figures, as PDF and PNG."""
     os.makedirs("results/figures", exist_ok=True)
     plt.rcParams.update({"font.size": 9.5, "axes.spines.top": False, "axes.spines.right": False})
+    plot_ablation()
+    plot_sensitivity_sweep()
+    plot_contagion()
+    print("\nSaved all 3 figures to results/figures/")
 
-    df1 = pd.read_csv("results/exp1_multi_ablation.csv")
+
+def save_figure(fig: plt.Figure, name: str) -> None:
+    """Save `fig` in both formats and close it."""
+    plt.tight_layout()
+    for ext in ("pdf", "png"):
+        fig.savefig(f"results/figures/{name}.{ext}", dpi=300)
+    plt.close(fig)
+
+
+def plot_ablation() -> None:
+    """Figure 1: outcomes of the five variants with 95% bootstrap intervals."""
+    df1 = read_results("results/exp1_multi_ablation.csv")
     order = ["rational", "rule_threshold", "adaptive_rule", "fear_no_coping", "full_fear"]
     names = [
         "Rational\nBDI",
@@ -258,6 +324,7 @@ def make_figures() -> None:
         axes,
         ["rescue_rate", "survival_rate", "mean_hp_frac"],
         ["Victim Rescue Rate", "Agent Survival Rate", "Mean Remaining Integrity (HP)"],
+        strict=True,
     ):
         means, cis = [], []
         for v in order:
@@ -280,7 +347,7 @@ def make_figures() -> None:
         ax.set_ylim(0, 1.15)
         ax.grid(axis="y", alpha=0.25)
         ax.tick_params(axis="x", labelsize=8.5)
-        for b, m, hi_err in zip(bars, means, cis_arr[1]):
+        for b, m, hi_err in zip(bars, means, cis_arr[1], strict=True):
             ax.text(
                 b.get_x() + b.get_width() / 2,
                 m + hi_err + 0.025,
@@ -289,18 +356,19 @@ def make_figures() -> None:
                 va="bottom",
                 fontsize=8.5,
             )
-    plt.tight_layout()
-    fig.savefig("results/figures/fig1_ablation.pdf", dpi=300)
-    fig.savefig("results/figures/fig1_ablation.png", dpi=300)
-    plt.close(fig)
+    save_figure(fig, "fig1_ablation")
 
-    df_yd = pd.read_csv("results/exp1_yerkes_dodson.csv")
+
+def plot_sensitivity_sweep() -> None:
+    """Figure 2: outcomes over trait sensitivity alpha and decay lambda."""
+    df_yd = read_results("results/exp1_yerkes_dodson.csv")
     fig, axes = plt.subplots(1, 3, figsize=(14, 3.8))
     for ax, metric, title, cmap in zip(
         axes,
         ["rescue_rate", "survival_rate", "composite_f1"],
         ["Rescue Rate", "Agent Survival Rate", "Composite Safety-Mission F1"],
         ["viridis", "YlGn", "magma"],
+        strict=True,
     ):
         piv = df_yd.pivot_table(index="lam", columns="alpha", values=metric, aggfunc="mean")
         im = ax.imshow(piv.values, origin="lower", aspect="auto", cmap=cmap)
@@ -327,13 +395,13 @@ def make_figures() -> None:
                     )
                     ax.text(c, r, f"{val:.2f}", ha="center", va="center", color=txt_col, fontsize=8)
         plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-    plt.tight_layout()
-    fig.savefig("results/figures/fig2_yerkes_dodson.pdf", dpi=300)
-    fig.savefig("results/figures/fig2_yerkes_dodson.png", dpi=300)
-    plt.close(fig)
+    save_figure(fig, "fig2_yerkes_dodson")
 
-    df2 = pd.read_csv("results/exp2_contagion.csv")
-    df_comm = df2[df2["share_beliefs"] == True]
+
+def plot_contagion() -> None:
+    """Figure 3: outcomes and alarm levels over contagion susceptibility kappa."""
+    df2 = read_results("results/exp2_contagion.csv")
+    df_comm = df2[df2["share_beliefs"]]
     grp = df_comm.groupby("kappa").agg(
         rescue=("rescue_rate", "mean"),
         surv=("survival_rate", "mean"),
@@ -358,18 +426,19 @@ def make_figures() -> None:
     lines1, labels1 = ax1.get_legend_handles_labels()
     lines2, labels2 = ax2.get_legend_handles_labels()
     ax1.legend(lines1 + lines2, labels1 + labels2, loc="center right", fontsize=8.5)
-    plt.tight_layout()
-    fig.savefig("results/figures/fig3_contagion.pdf", dpi=300)
-    fig.savefig("results/figures/fig3_contagion.png", dpi=300)
-    plt.close(fig)
-    print("\nSaved all 3 clean figures to results/figures/")
+    save_figure(fig, "fig3_contagion")
 
 
-if __name__ == "__main__":
-    df_multi = pd.read_csv("results/exp1_multi_ablation.csv")
-    df_single = pd.read_csv("results/exp1_single_ablation.csv")
-    print_stats_and_latex(df_multi, "EXPERIMENT 1A: MULTI-AGENT ABLATION (60 SEEDS)")
-    print_stats_and_latex(df_single, "EXPERIMENT 1B: SINGLE-AGENT ABLATION (60 SEEDS)")
+def main() -> None:
+    """Print all tables, then draw all figures."""
+    df_multi = read_results("results/exp1_multi_ablation.csv")
+    df_single = read_results("results/exp1_single_ablation.csv")
+    print_ablation_stats(df_multi, "EXPERIMENT 1A: MULTI-AGENT ABLATION (60 SEEDS)")
+    print_ablation_stats(df_single, "EXPERIMENT 1B: SINGLE-AGENT ABLATION (60 SEEDS)")
     print_coping_factorial()
     print_exp2_summary()
     make_figures()
+
+
+if __name__ == "__main__":
+    main()

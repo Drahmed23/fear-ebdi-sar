@@ -1,3 +1,4 @@
+"""What an agent believes about the world, and the messages it sends."""
 from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
@@ -9,6 +10,8 @@ from src.config import Coord, EnvConfig
 
 @dataclass
 class BeliefPacket:
+    """Message that an agent broadcasts once per tick to teammates in range."""
+
     sender_id: int
     pos: Coord
     fear: float
@@ -20,6 +23,12 @@ class BeliefPacket:
 
 
 class BeliefBase:
+    """Hazard map, known victims and teammates' claims, as one agent sees them.
+
+    Fear never changes these beliefs. `threat_biased_probs` returns a distorted
+    copy that is used only for appraisal and planning.
+    """
+
     def __init__(self, grid: np.ndarray, cfg: EnvConfig) -> None:
         self.grid = grid
         self.grid_flat = grid.ravel().tolist()

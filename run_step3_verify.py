@@ -1,16 +1,23 @@
+"""Numerical checks of Theorems 1-4, then a 15-seed sanity benchmark.
+
+The benchmark uses alpha = 0.55 and leaves out Adaptive-Rule, so its numbers
+differ from Experiment 1A (alpha = 0.70, 60 seeds) in the paper.
+
+Run with: python run_step3_verify.py
+"""
 from __future__ import annotations
 import math
 import time
 import numpy as np
 
 from src.agent.appraisal import update_fear_ode, update_hysteresis_mode
-from src.agent.bdi_core import FearEBDIAgent
 from src.agent.beliefs import BeliefPacket
-from src.config import EnvConfig, FearParams, RESPONDER_CAPS, SCOUT_CAPS
-from src.env.sar_env import SAREnvironment
+from src.config import FearParams
+from src.simulation import build_episode, run_episode, ticks_in_mode
 
 
 def verify_theorems() -> None:
+    """Check each theorem on random or worst-case inputs; stop if one fails."""
     print("=== Numerical Verification of Theorems 1–4 ===")
     p = FearParams(dt=1.0, lam=0.10, alpha=0.40, kappa=0.40)
     p.validate_cfl()
@@ -69,46 +76,31 @@ def verify_theorems() -> None:
         math.log(p4.theta_recover / p4.theta_abort) / math.log(1.0 - p4.dt * p4.lam)
     )
     f_val = p4.theta_abort
-    mode = update_hysteresis_mode("CALM", f_val, 100.0, 100.0, p4)
+    mode = update_hysteresis_mode("CALM", f_val, p4)
     dwell = 0
     while mode == "SELF_PRESERVE":
         dwell += 1
         f_val = update_fear_ode(f_val, 0.0, (0, 0), [], p4)
-        mode = update_hysteresis_mode(mode, f_val, 100.0, 100.0, p4)
+        mode = update_hysteresis_mode(mode, f_val, p4)
     assert dwell >= k_min
     print(f"  [PASS] Theorem 4: Min Dwell-Time (theory={k_min}, observed={dwell} ticks)")
 
 
 def run_benchmark(num_seeds: int = 15) -> None:
-    print(f"\n=== 4-Baseline Ablation Benchmark ({num_seeds} paired seeds) ===")
+    """Compare four variants on the same seeds and print one line for each."""
+    print(f"\n=== 4-Variant Sanity Benchmark ({num_seeds} paired seeds, alpha=0.55) ===")
     t0 = time.perf_counter()
-    cfg = EnvConfig()
-    team_caps = [SCOUT_CAPS] * 3 + [RESPONDER_CAPS] * 3
 
     for variant in ("rational", "rule_threshold", "fear_no_coping", "full_fear"):
+        params = FearParams(alpha=0.0 if variant == "rational" else 0.55, kappa=0.0)
         rescues, survs, hps, aborts, supps, mf_s, mf_r = [], [], [], [], [], [], []
         for seed in range(num_seeds):
-            params = FearParams(alpha=0.0 if variant == "rational" else 0.55, kappa=0.0)
-            env = SAREnvironment(cfg, team_caps, seed=seed)
-            agents = [
-                FearEBDIAgent(i, caps, env.grid, env.base_cells, cfg, params, variant=variant)
-                for i, caps in enumerate(team_caps)
-            ]
-            last_pkts: dict[int, BeliefPacket] = {}
-            while not env.is_done():
-                acts, new_pkts = {}, {}
-                for i, ag in enumerate(agents):
-                    obs = env.get_observation(i)
-                    inbox = [last_pkts[j] for j in env.comm_neighbors(i) if j in last_pkts]
-                    acts[i], new_pkts[i] = ag.step(obs, inbox)
-                env.step(acts)
-                last_pkts = new_pkts
-
-            m = env.metrics()
+            env, agents = build_episode(seed, params, variant=variant)
+            m = run_episode(env, agents)
             rescues.append(m["rescued"] / m["total_victims"])
             survs.append(m["agents_alive"] / m["total_agents"])
             hps.append(m["mean_hp_frac"])
-            aborts.append(sum(a.mode_history.count("SELF_PRESERVE") for a in agents))
+            aborts.append(ticks_in_mode(agents, "SELF_PRESERVE"))
             supps.append(sum(a.suppress_count for a in agents))
             mf_s.append(np.mean([max(a.fear_history) for a in agents[:3]]))
             mf_r.append(np.mean([max(a.fear_history) for a in agents[3:]]))

@@ -1,3 +1,4 @@
+"""Fear: threat appraisal, coping, fear dynamics and behavior modes."""
 from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Set
@@ -11,6 +12,8 @@ from src.config import AgentCapabilities, Coord, EnvConfig, FearParams
 
 @dataclass
 class AppraisalResult:
+    """Threat (a_*) and coping (c_*) terms, their net stimulus, and escape odds."""
+
     a_self: float
     a_trap: float
     a_vic: float
@@ -32,7 +35,14 @@ def appraise_threats_and_coping(
     params: FearParams,
     v_max: float = 2.0,
 ) -> AppraisalResult:
-    """OCC Prospect Appraisal (Sec. 3.3) + Lazarus Coping Potential."""
+    """OCC Prospect Appraisal (Sec. 3.3) + Lazarus Coping Potential.
+
+    Three prospects are appraised: own injury (self), being cut off from the
+    base (trap) and losing a known victim (vic). Each threat is reduced by the
+    agent's coping potential, and the largest result becomes the stimulus.
+    `p_tilde` is the hazard map as the agent perceives it; `v_max` is the speed
+    of the fastest role and scales the escape margin.
+    """
     pos = obs["pos"]
     hp = max(1e-6, float(obs["hp"]))
     charges = int(obs["charges"])

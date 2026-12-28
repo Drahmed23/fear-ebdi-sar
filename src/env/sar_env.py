@@ -1,14 +1,18 @@
+"""Stochastic search-and-rescue world: grid, fire, victims and agent bodies."""
 from __future__ import annotations
+from collections import deque
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 import math
 import numpy as np
 
-from src.config import AgentCapabilities, Coord, EnvConfig
+from src.config import BASE, FREE, OBSTACLE, AgentCapabilities, Coord, EnvConfig
 
 
 @dataclass
 class Victim:
+    """A person to rescue. `timer` counts down to death."""
+
     vid: int
     pos: Coord
     timer: float
@@ -18,6 +22,8 @@ class Victim:
 
 @dataclass
 class AgentBody:
+    """Physical state of one agent, separate from its beliefs and fear."""
+
     aid: int
     caps: AgentCapabilities
     pos: Coord
@@ -28,6 +34,8 @@ class AgentBody:
 
 
 class SAREnvironment:
+    """The true state of the world. One random generator drives every draw."""
+
     def __init__(
         self,
         cfg: EnvConfig,
@@ -38,12 +46,11 @@ class SAREnvironment:
         self.rng = np.random.default_rng(seed)
         self.tick = 0
 
-        # Grid encoding: 0 = free, 1 = obstacle, 2 = safe base
         self.grid = np.zeros((cfg.height, cfg.width), dtype=np.int8)
         self.hazard = np.zeros((cfg.height, cfg.width), dtype=np.float64)
         self.base_cells: Set[Coord] = {(0, 0), (0, 1), (1, 0), (1, 1)}
         for r, c in self.base_cells:
-            self.grid[r, c] = 2
+            self.grid[r, c] = BASE
 
         self._generate_obstacles()
         self.victims: Dict[int, Victim] = {}
@@ -63,50 +70,57 @@ class SAREnvironment:
             )
 
     def in_bounds(self, pos: Coord) -> bool:
+        """True if `pos` lies on the grid."""
         r, c = pos
         return 0 <= r < self.cfg.height and 0 <= c < self.cfg.width
 
     def is_free(self, pos: Coord) -> bool:
+        """True if an agent can stand on `pos` (free cell or base)."""
         r, c = pos
-        return self.in_bounds(pos) and self.grid[r, c] != 1
+        return self.in_bounds(pos) and self.grid[r, c] != OBSTACLE
 
     def neighbors4(self, pos: Coord) -> List[Coord]:
+        """Passable cells directly above, below, left and right of `pos`."""
         r, c = pos
         cand = [(r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)]
         return [p for p in cand if self.is_free(p)]
 
     def _generate_obstacles(self) -> None:
-        for r in range(self.cfg.height):
-            for c in range(self.cfg.width):
-                if (r, c) in self.base_cells or (r <= 2 and c <= 2):
-                    continue
-                if self.rng.random() < self.cfg.obstacle_density:
-                    self.grid[r, c] = 1
+        """Place random walls, then fill in free pockets cut off from the base."""
+        cells = [(r, c) for r in range(self.cfg.height) for c in range(self.cfg.width)]
+        for r, c in cells:
+            if (r, c) in self.base_cells or (r <= 2 and c <= 2):
+                continue
+            if self.rng.random() < self.cfg.obstacle_density:
+                self.grid[r, c] = OBSTACLE
 
-        # BFS connectivity check from base (0, 0); seal unreachable pockets
-        visited: Set[Coord] = {(0, 0)}
-        queue: List[Coord] = [(0, 0)]
+        reachable = self._reachable_from((0, 0))
+        for cell in cells:
+            if self.grid[cell] == FREE and cell not in reachable:
+                self.grid[cell] = OBSTACLE
+
+    def _reachable_from(self, start: Coord) -> Set[Coord]:
+        """All cells that can be reached from `start` (breadth-first search)."""
+        visited: Set[Coord] = {start}
+        queue = deque([start])
         while queue:
-            cur = queue.pop(0)
-            for nb in self.neighbors4(cur):
+            for nb in self.neighbors4(queue.popleft()):
                 if nb not in visited:
                     visited.add(nb)
                     queue.append(nb)
-
-        for r in range(self.cfg.height):
-            for c in range(self.cfg.width):
-                if self.grid[r, c] == 0 and (r, c) not in visited:
-                    self.grid[r, c] = 1
+        return visited
 
     def _free_non_base_cells(self, min_dist: int) -> List[Coord]:
+        """Free cells at least `min_dist` steps (Manhattan) from the corner (0, 0)."""
         return [
             (r, c)
             for r in range(self.cfg.height)
             for c in range(self.cfg.width)
-            if self.grid[r, c] == 0 and (r + c) >= min_dist
+            if self.grid[r, c] == FREE and (r + c) >= min_dist
         ]
 
     def _spawn_victims(self) -> None:
+        """Place victims on distinct free cells away from the base."""
         candidates = self._free_non_base_cells(min_dist=7)
         n = min(self.cfg.num_victims, len(candidates))
         chosen = self.rng.choice(len(candidates), size=n, replace=False)
@@ -118,6 +132,7 @@ class SAREnvironment:
             self.victims[vid] = Victim(vid=vid, pos=pos, timer=timer)
 
     def _spawn_initial_fires(self) -> None:
+        """Ignite distinct free cells that hold no victim."""
         v_pos = {v.pos for v in self.victims.values()}
         candidates = [p for p in self._free_non_base_cells(min_dist=6) if p not in v_pos]
         n = min(self.cfg.num_initial_fires, len(candidates))
@@ -127,6 +142,7 @@ class SAREnvironment:
             self.hazard[r, c] = self.cfg.h_init
 
     def comm_neighbors(self, aid: int) -> List[int]:
+        """Living teammates within radio range of agent `aid`."""
         body = self.bodies[aid]
         if not body.alive:
             return []
@@ -143,6 +159,13 @@ class SAREnvironment:
         return result
 
     def get_observation(self, aid: int) -> dict:
+        """Noisy local observation for agent `aid`.
+
+        Every non-wall cell within the vision radius gets a fire reading that is
+        wrong with probability eps_fn (missed fire) or eps_fp (false alarm).
+        Victims within the radius are always seen correctly. Walls do not block
+        the view.
+        """
         body = self.bodies[aid]
         r0, c0 = body.pos
         r_vis = body.caps.r_vis
@@ -158,7 +181,7 @@ class SAREnvironment:
 
         for r in range(r_min, r_max + 1):
             for c in range(c_min, c_max + 1):
-                if self.grid[r, c] == 1:
+                if self.grid[r, c] == OBSTACLE:
                     continue
                 if (r - r0) ** 2 + (c - c0) ** 2 <= r_vis_sq:
                     true_h = self.hazard[r, c]
@@ -192,6 +215,7 @@ class SAREnvironment:
         }
 
     def _apply_damage(self, body: AgentBody, cell: Coord, fraction: float = 1.0) -> None:
+        """Burn `body` for `fraction` of a tick on `cell`; a dying agent drops its victim."""
         h_here = self.hazard[cell[0], cell[1]]
         if h_here <= 0.0 or not body.alive:
             return
@@ -206,63 +230,100 @@ class SAREnvironment:
                 body.carrying_victim = None
 
     def step(self, actions: Dict[int, Tuple[str, object]]) -> None:
-        self.tick += 1
-        suppression_map: Dict[Coord, float] = {}
-        traversed: Dict[int, List[Coord]] = {}
+        """Advance one tick: agent actions, fire, damage to agents, victim timers.
 
-        # 1. Execute agent actions
+        `actions` maps an agent id to (action name, payload): MOVE with a cell or
+        a list of cells, SUPPRESS with a cell, PICKUP, DROP or WAIT.
+        """
+        self.tick += 1
+        suppression: Dict[Coord, float] = {}
+        traversed: Dict[int, List[Coord]] = {}
         for aid, (act_type, payload) in actions.items():
             body = self.bodies[aid]
+            if body.alive:
+                traversed[aid] = self._execute(body, act_type, payload, suppression)
+
+        self._update_fire(suppression)
+
+        # Damage is shared evenly over the cells an agent crossed this tick.
+        for aid, body in self.bodies.items():
             if not body.alive:
                 continue
+            cells = traversed.get(aid, [body.pos])
+            for cell in cells:
+                self._apply_damage(body, cell, fraction=1.0 / len(cells))
 
-            if act_type == "MOVE" and payload is not None:
-                # Supports single Coord or list of up to speed adjacent Coords
-                steps = [payload] if isinstance(payload, tuple) else list(payload)
-                steps = steps[: body.caps.speed]
-                path_taken: List[Coord] = []
-                for nxt in steps:
-                    if nxt in self.neighbors4(body.pos):
-                        body.pos = nxt
-                        path_taken.append(nxt)
-                        if body.carrying_victim is not None:
-                            self.victims[body.carrying_victim].pos = nxt
-                    else:
-                        break
-                traversed[aid] = path_taken if path_taken else [body.pos]
+        self._update_victim_timers()
 
-            elif act_type == "SUPPRESS" and isinstance(payload, tuple):
-                if body.charges > 0 and body.caps.suppression_power > 0.0:
-                    dist = abs(payload[0] - body.pos[0]) + abs(payload[1] - body.pos[1])
-                    if dist <= 1 and self.is_free(payload):
-                        body.charges -= 1
-                        suppression_map[payload] = (
-                            suppression_map.get(payload, 0.0)
-                            + body.caps.suppression_power
-                        )
-                traversed[aid] = [body.pos]
+    def _execute(
+        self,
+        body: AgentBody,
+        act_type: str,
+        payload: object,
+        suppression: Dict[Coord, float],
+    ) -> List[Coord]:
+        """Carry out one action and return the cells occupied during the tick.
 
-            elif act_type == "PICKUP":
-                if body.carrying_victim is None:
-                    for v in self.victims.values():
-                        if v.status == "waiting" and v.pos == body.pos:
-                            v.status = "carried"
-                            v.carrier_id = aid
-                            body.carrying_victim = v.vid
-                            break
-                traversed[aid] = [body.pos]
+        Invalid actions have no effect. Suppression is added to `suppression`
+        and takes effect in the fire update.
+        """
+        if act_type == "MOVE" and payload is not None:
+            return self._move(body, payload) or [body.pos]
+        if act_type == "SUPPRESS" and isinstance(payload, tuple):
+            self._suppress(body, payload, suppression)
+        elif act_type == "PICKUP":
+            self._pick_up(body)
+        elif act_type == "DROP":
+            self._drop(body)
+        return [body.pos]
 
-            elif act_type == "DROP":
-                if body.carrying_victim is not None and body.pos in self.base_cells:
-                    v = self.victims[body.carrying_victim]
-                    v.status = "rescued"
-                    v.carrier_id = None
-                    body.carrying_victim = None
-                traversed[aid] = [body.pos]
-            else:
-                traversed[aid] = [body.pos]
+    def _move(self, body: AgentBody, payload: object) -> List[Coord]:
+        """Move along adjacent cells, up to the agent's speed, until blocked."""
+        steps = [payload] if isinstance(payload, tuple) else list(payload)
+        path_taken: List[Coord] = []
+        for nxt in steps[: body.caps.speed]:
+            if nxt not in self.neighbors4(body.pos):
+                break
+            body.pos = nxt
+            path_taken.append(nxt)
+            if body.carrying_victim is not None:
+                self.victims[body.carrying_victim].pos = nxt
+        return path_taken
 
-        # 2. Vectorized stochastic hazard field update (Sec. 1)
+    def _suppress(
+        self, body: AgentBody, target: Coord, suppression: Dict[Coord, float]
+    ) -> None:
+        """Spend one charge on the agent's own cell or a neighboring cell."""
+        if body.charges <= 0 or body.caps.suppression_power <= 0.0:
+            return
+        dist = abs(target[0] - body.pos[0]) + abs(target[1] - body.pos[1])
+        if dist <= 1 and self.is_free(target):
+            body.charges -= 1
+            suppression[target] = (
+                suppression.get(target, 0.0) + body.caps.suppression_power
+            )
+
+    def _pick_up(self, body: AgentBody) -> None:
+        """Pick up the first waiting victim on the agent's cell."""
+        if body.carrying_victim is not None:
+            return
+        for v in self.victims.values():
+            if v.status == "waiting" and v.pos == body.pos:
+                v.status = "carried"
+                v.carrier_id = body.aid
+                body.carrying_victim = v.vid
+                return
+
+    def _drop(self, body: AgentBody) -> None:
+        """Deliver the carried victim if the agent stands in the base."""
+        if body.carrying_victim is not None and body.pos in self.base_cells:
+            v = self.victims[body.carrying_victim]
+            v.status = "rescued"
+            v.carrier_id = None
+            body.carrying_victim = None
+
+    def _update_fire(self, suppression: Dict[Coord, float]) -> None:
+        """Spread fire to neighbors, grow burning cells, then apply suppression."""
         h_cur = self.hazard
         eff = 1.0 - self.cfg.p_spread * h_cur
         prod = np.ones_like(h_cur)
@@ -272,42 +333,35 @@ class SAREnvironment:
         prod[:, :-1] *= eff[:, 1:]
         p_ign = 1.0 - prod
 
-        unburned_free = (self.grid == 0) & (h_cur == 0.0)
+        unburned_free = (self.grid == FREE) & (h_cur == 0.0)
         ignited = unburned_free & (p_ign > 0.0) & (self.rng.random(h_cur.shape) < p_ign)
 
         h_next = h_cur.copy()
-        burning = (self.grid == 0) & (h_cur > 0.0)
+        burning = (self.grid == FREE) & (h_cur > 0.0)
         h_next[burning] = h_cur[burning] + self.cfg.growth_rate * h_cur[burning] * (
             1.0 - h_cur[burning]
         )
         h_next[ignited] = self.cfg.h_init
-        for (sr, sc), supp in suppression_map.items():
-            if h_next[sr, sc] > 0.0:
-                h_next[sr, sc] -= supp
+        for cell, amount in suppression.items():
+            if h_next[cell] > 0.0:
+                h_next[cell] -= amount
         self.hazard = np.clip(h_next, 0.0, 1.0)
-        self.hazard[self.grid != 0] = 0.0
+        self.hazard[self.grid != FREE] = 0.0
 
-        # 3. Apply agent fire damage evenly across cells traversed this tick
-        for aid, body in self.bodies.items():
-            if not body.alive:
-                continue
-            cells = traversed.get(aid, [body.pos])
-            frac = 1.0 / len(cells)
-            for cell in cells:
-                self._apply_damage(body, cell, fraction=frac)
-
-        # 4. Update victim decay timers
+    def _update_victim_timers(self) -> None:
+        """Count down victims' timers, faster on burning cells, and record deaths."""
         for v in self.victims.values():
-            if v.status in ("waiting", "carried"):
-                h_v = self.hazard[v.pos[0], v.pos[1]]
-                v.timer = max(0.0, v.timer - (1.0 + self.cfg.mu_victim * h_v))
-                if v.timer <= 0.0:
-                    v.status = "perished"
-                    if v.carrier_id is not None:
-                        self.bodies[v.carrier_id].carrying_victim = None
-                        v.carrier_id = None
+            if v.status not in ("waiting", "carried"):
+                continue
+            v.timer = max(0.0, v.timer - (1.0 + self.cfg.mu_victim * self.hazard[v.pos]))
+            if v.timer <= 0.0:
+                v.status = "perished"
+                if v.carrier_id is not None:
+                    self.bodies[v.carrier_id].carrying_victim = None
+                    v.carrier_id = None
 
     def is_done(self) -> bool:
+        """True at the tick limit, or when no agent lives or no victim is left."""
         if self.tick >= self.cfg.max_steps:
             return True
         any_alive = any(b.alive for b in self.bodies.values())
@@ -317,6 +371,7 @@ class SAREnvironment:
         return (not any_alive) or (not any_remaining)
 
     def metrics(self) -> dict:
+        """Outcome counts for the episode so far."""
         rescued = sum(1 for v in self.victims.values() if v.status == "rescued")
         perished = sum(1 for v in self.victims.values() if v.status == "perished")
         alive = sum(1 for b in self.bodies.values() if b.alive)
