@@ -79,6 +79,8 @@ python replay_viewer.py --save-frame frame.png --tick 70   # no window needed
 
 If you use this architecture, code, or 2,210-episode SAR benchmark, please cite both the preprint and the software archive:
 
+The archived version 1.0.0 holds 2,090 episodes. The other 120, for the Rational-BDI + Replan variant, are in this repository and will be archived with version 1.1.0.
+
 ```bibtex
 @misc{dridi2026fearebdi_preprint,
   author       = {Dridi, Ahmed},
